@@ -9,20 +9,24 @@ Production-ready full-stack portfolio project combining **Project 1 (AI Document
 ## Key Capabilities
 
 ### 1. AI Document Assistant (RAG Knowledge Base)
-- **Document Ingestion (`POST /api/documents/upload`)**: Supports `.md`, `.txt`, and `.pdf` (via `pypdf`), with strict HTTP 400 validation for empty files, unsupported extensions, binary garbage, and corrupt/blank PDFs.
+- **Document Ingestion (`POST /api/documents/upload`)**: Supports `.md`, `.txt`, and `.pdf` (via `pypdf`), with strict HTTP 400 validation for empty files, unsupported extensions, binary garbage, and corrupt/blank PDFs, plus streaming 64 KB chunk-bounded reads and early `Content-Length` checks returning **HTTP 413 Payload Too Large** above `MAX_UPLOAD_BYTES` (default `10 MB`).
 - **Overlapping Chunking & Vector Indexing**: Splits documents into overlapping chunks tracking exact `doc_id`, `filename`, `chunk_index`, `char_start`, and `char_end`.
 - **Multi-mode Embeddings (`LLM_PROVIDER=mock|openai|gemini`)**:
   - `mock` (default): Deterministic 512-dim normalized dense vectors (signed feature hashing of canonicalized unigrams, bigrams, and character 4-grams) + cosine similarity — 100% reproducible offline without API keys.
   - `openai` / `gemini`: Switches seamlessly to OpenAI or Google Gemini embeddings and chat completion APIs via `.env`.
 - **Verifiable Citations & Grounded Refusal**: Every answer cites `[filename #chunk_index]` with similarity score and exact excerpt. Queries below `RAG_SIMILARITY_THRESHOLD` return `insufficient_evidence: true` without hallucinating.
-- **Reproducible RAG Evaluation (`backend/eval/`)**: 15-case benchmark measuring **Recall@3**, **Citation Accuracy**, and **Out-of-scope Refusal Rate**, exposed both as Markdown/JSON reports and live in the UI via `GET /api/eval/report`.
+- **Reproducible RAG Evaluation (`backend/eval/`)**: 15-case benchmark measuring **Recall@3**, **Citation Accuracy** (verified strictly against cited chunks without counting answer text), and **Out-of-scope Refusal Rate** with automated regression gates (`>= 90%` each, non-zero exit on failure), exposed both as Markdown/JSON reports and live in the UI via `GET /api/eval/report`.
 
 ### 2. AI Customer Support Agent
-- **Pydantic-Schema Tool Calling**:
+- **API Key Auth & Client Session Isolation**:
+  - All `/api/*` endpoints require `X-API-Key` matching `APP_API_KEY` (`GET /health` remains public for Docker healthchecks). `DEMO_MODE=true` provides a fixed local demo key, while `DEMO_MODE=false` refuses startup if `APP_API_KEY` is missing.
+  - Session & log endpoints (`/api/chat`, `/api/sessions`, `/api/sessions/{session_id}`, `/api/sessions/{session_id}/logs`, `/api/logs`) isolate ownership per `X-Client-Id` (persisted as `owner_id` in SQLite; cross-client reads or writes return HTTP 403).
+- **Pydantic-Schema Tool Calling & Safe Error Sanitization**:
   - `lookup_order(order_id)` — queries parameterized SQLite orders (`ORD-1001`..`ORD-1005`), handles `ORDER_NOT_FOUND`, and isolates `TOOL_TIMEOUT` / `TOOL_ERROR` (with both deterministic demo IDs `ORD-TIMEOUT`, `ORD-ERROR` and injectable hooks for unit tests).
   - `search_knowledge_base(query, top_k)` — grounded policy Q&A with verifiable citations.
   - `escalate_to_human(reason, summary, priority)` — creates a persisted `HND-XXXXXX` handoff ticket.
-- **Multi-turn Session Persistence & Isolation**: Persists messages and `active_order_id` per `session_id` in SQLite; follow-up questions resolve within the active session with strict isolation across concurrent sessions.
+  - Client responses expose only sanitized `error_code` + `public_message`; raw `internal_error` details are written exclusively to structured server-side JSON logs.
+- **Multi-turn Session Persistence & Isolation**: Persists messages and `active_order_id` per `session_id` and `owner_id` in SQLite; follow-up questions resolve within the active session with strict isolation across concurrent sessions and clients.
 - **Human Handoff & Structured Telemetry**: Automatically escalates explicit human requests, sensitive fraud/dispute complaints, and unrecoverable tool failures. Every turn logs `request_id`, `session_id`, `tool_calls`, latency, error codes, and handoff state to SQLite and structured JSON logs.
 
 ---
@@ -147,30 +151,35 @@ npm run dev
 
 ## Testing & RAG Evaluation
 
-### Run Automated Backend Test Suite (`pytest`)
-```bash
+### Run Automated Backend Test Suite (`pytest` via `.venv`)
+```powershell
+# From repository root (Windows PowerShell):
+.\backend\.venv\Scripts\pytest -v
+
+# Or from backend/:
 cd backend
-pytest -v
+.\.venv\Scripts\pytest -v
 ```
 
-### Run RAG Evaluation Benchmark
-```bash
+### Run RAG Evaluation Benchmark (via `.venv`)
+```powershell
 cd backend
-python eval/run_rag_eval.py
+.\.venv\Scripts\python eval/run_rag_eval.py
 ```
 
-This indexes `backend/sample_data/` (`shipping_policy.md`, `return_refund_policy.md`, `warranty_policy.md`, `payment_account_faq.md`) into an isolated temporary SQLite DB, evaluates all 15 questions in `backend/eval/eval_dataset.json`, and regenerates `backend/eval/eval_report.json` and `backend/eval/EVAL_REPORT.md`.
+This indexes `backend/sample_data/` (`shipping_policy.md`, `return_refund_policy.md`, `warranty_policy.md`, `payment_account_faq.md`) into an isolated temporary SQLite DB, evaluates all 15 questions in `backend/eval/eval_dataset.json` (verifying `citation_accuracy` keywords strictly on cited chunks and enforcing regression thresholds `MIN_RECALL_AT_K = 0.9`, `MIN_CITATION_ACCURACY = 0.9`, `MIN_REFUSAL_RATE = 0.9`), and regenerates `backend/eval/eval_report.json` and `backend/eval/EVAL_REPORT.md`. The runner exits with code `1` if any regression gate fails.
 
 ### Actual Evaluation Results (`LLM_PROVIDER=mock`, `threshold=0.22`, `top_k=3`)
 
-| Metric | Result | Details |
-| --- | --- | --- |
-| **Total Evaluation Cases** | **15** | 12 in-scope + 3 out-of-scope |
-| **Recall@3** | **100.0%** | All 12 in-scope queries retrieved the expected policy document in top-3 |
-| **Citation Accuracy** | **100.0%** | Top citation matched expected source & grounded keywords on all 12 cases |
-| **Out-of-scope Refusal Rate** | **100.0%** | All 3 out-of-scope queries returned `insufficient_evidence: true` with 0 fabricated citations |
-| **Avg Top Score (In-Scope)** | `0.3791` | Strong retrieval separation above `0.22` |
-| **Avg Top Score (Out-of-Scope)** | `0.1258` | Cleanly below refusal threshold `0.22` |
+| Metric | Result | Min Threshold | Gate Status | Details |
+| --- | --- | --- | --- | --- |
+| **Total Evaluation Cases** | **15** | — | **INFO** | 12 in-scope + 3 out-of-scope |
+| **Recall@3** | **100.0%** | `>= 90.0%` | **PASS** | All 12 in-scope queries retrieved the expected policy document in top-3 |
+| **Citation Accuracy** | **100.0%** | `>= 90.0%` | **PASS** | Top citation matched expected source & expected keywords strictly within cited chunks |
+| **Out-of-scope Refusal Rate** | **100.0%** | `>= 90.0%` | **PASS** | All 3 out-of-scope queries returned `insufficient_evidence: true` with 0 fabricated citations |
+| **Avg Top Score (In-Scope)** | `0.3791` | `>= 0.22` | **INFO** | Strong retrieval separation above `0.22` |
+| **Avg Top Score (Out-of-Scope)** | `0.1258` | `< 0.22` | **INFO** | Cleanly below refusal threshold `0.22` |
+| **Overall Regression Gate** | **PASS** | All >= 90% | **PASS** | Zero failed cases (`eval_report.json` & `EVAL_REPORT.md` up to date) |
 
 Full per-case breakdown and edge-case notes are stored in [backend/eval/EVAL_REPORT.md](backend/eval/EVAL_REPORT.md).
 
@@ -189,6 +198,9 @@ See `.env.example` for all supported variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `DEMO_MODE` | `true` | Uses fixed local demo key when `true`; refuses startup if `false` and `APP_API_KEY` is missing |
+| `APP_API_KEY` | `demo-support-agent-key-2026` | Required `X-API-Key` header value for all `/api/*` endpoints (`GET /health` is public) |
+| `MAX_UPLOAD_BYTES` | `10485760` | Maximum upload payload size in bytes (10 MB default; enforced via early `Content-Length` + 64 KB streaming chunks, HTTP 413 on overflow) |
 | `LLM_PROVIDER` | `mock` | `mock` (offline deterministic), `openai`, or `gemini` |
 | `OPENAI_API_KEY` | `""` | Required only when `LLM_PROVIDER=openai` |
 | `GEMINI_API_KEY` | `""` | Required only when `LLM_PROVIDER=gemini` |
@@ -196,3 +208,4 @@ See `.env.example` for all supported variables:
 | `RAG_SIMILARITY_THRESHOLD` | `0.22` | Minimum top cosine similarity score before returning `insufficient_evidence` |
 | `TOOL_TIMEOUT_SECONDS` | `3.0` | Timeout budget for `lookup_order` tool execution |
 | `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Backend base URL used by the Next.js frontend |
+| `NEXT_PUBLIC_API_KEY` | `demo-support-agent-key-2026` | API key sent by the frontend in `X-API-Key` (paired with per-browser UUID `X-Client-Id` in `localStorage`) |

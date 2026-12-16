@@ -165,6 +165,7 @@ class Database:
 
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL DEFAULT 'anonymous',
                     title TEXT NOT NULL,
                     active_order_id TEXT,
                     status TEXT NOT NULL DEFAULT 'active',
@@ -203,6 +204,7 @@ class Database:
                     id TEXT PRIMARY KEY,
                     request_id TEXT NOT NULL,
                     session_id TEXT,
+                    owner_id TEXT NOT NULL DEFAULT 'anonymous',
                     endpoint TEXT NOT NULL,
                     input_message TEXT,
                     tool_calls_json TEXT NOT NULL DEFAULT '[]',
@@ -210,6 +212,8 @@ class Database:
                     handoff_ticket_id TEXT,
                     insufficient_evidence INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL,
+                    error_code TEXT,
+                    public_message TEXT,
                     error_message TEXT,
                     latency_ms REAL NOT NULL,
                     created_at TEXT NOT NULL
@@ -219,6 +223,37 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_logs_created_at ON request_logs(created_at DESC);
                 """
             )
+            self._ensure_column(
+                conn,
+                "sessions",
+                "owner_id",
+                "TEXT NOT NULL DEFAULT 'anonymous'",
+            )
+            self._ensure_column(
+                conn,
+                "request_logs",
+                "owner_id",
+                "TEXT NOT NULL DEFAULT 'anonymous'",
+            )
+            self._ensure_column(conn, "request_logs", "error_code", "TEXT")
+            self._ensure_column(conn, "request_logs", "public_message", "TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_owner_id ON sessions(owner_id);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_logs_owner_id ON request_logs(owner_id);"
+            )
+
+    @staticmethod
+    def _ensure_column(
+        conn: sqlite3.Connection, table: str, column: str, definition: str
+    ) -> None:
+        cols = {
+            row["name"]
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def seed_orders_if_empty(self) -> int:
         with self.connection() as conn:

@@ -141,18 +141,22 @@ class SupportAgentService:
 
         return "\n".join(lines)
 
-    def handle_chat(self, request: ChatRequest) -> ChatResponse:
+    def handle_chat(self, request: ChatRequest, *, owner_id: str) -> ChatResponse:
         started = time.perf_counter()
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         user_text = request.message.strip()
 
         session = self.sessions.get_or_create_session(
-            session_id=request.session_id, first_message=user_text
+            owner_id=owner_id,
+            session_id=request.session_id,
+            first_message=user_text,
         )
         self.sessions.update_session_state(
             session.session_id, title_if_default=user_text
         )
-        detail = self.sessions.get_session_detail(session.session_id)
+        detail = self.sessions.get_session_detail(
+            session.session_id, owner_id=owner_id
+        )
         history = detail.messages if detail else []
         active_order_id = session.active_order_id
 
@@ -170,7 +174,8 @@ class SupportAgentService:
         handoff_ticket: HandoffTicket | None = None
         reply = ""
         log_status = "ok"
-        log_error: str | None = None
+        log_error_code: str | None = None
+        log_public_message: str | None = None
 
         explicit_order_match = ORDER_ID_PATTERN.search(user_text)
         explicit_order_id = explicit_order_match.group(0).upper() if explicit_order_match else None
@@ -253,7 +258,12 @@ class SupportAgentService:
             else:
                 # Unrecoverable tool timeout or upstream error -> safe fallback + automatic human handoff
                 err_code = order_record.error_code or "TOOL_ERROR"
-                log_error = f"{err_code}: {order_record.error_message}"
+                public_msg = (
+                    order_record.public_message
+                    or "Order service encountered a temporary issue. A support specialist will assist you."
+                )
+                log_error_code = err_code
+                log_public_message = public_msg
                 log_status = "tool_timeout_handoff" if err_code == "TOOL_TIMEOUT" else "tool_error_handoff"
                 reason = (
                     f"Automatic escalation due to order service timeout ({err_code}) for {target_order_id}"
@@ -264,7 +274,7 @@ class SupportAgentService:
                     history=history,
                     current_message=user_text,
                     active_order_id=target_order_id,
-                    extra_context=f"lookup_order failed with {err_code}: {order_record.error_message}",
+                    extra_context=f"lookup_order failed with {err_code}: {public_msg}",
                 )
                 handoff_ticket, esc_record = self.tools.escalate_to_human(
                     session.session_id,
@@ -287,12 +297,16 @@ class SupportAgentService:
             insufficient_evidence = rag_res.insufficient_evidence
             citations = rag_res.citations
             reply = rag_res.answer
-            if insufficient_evidence:
+            if rag_record.status == "error":
+                log_status = "tool_error"
+                log_error_code = rag_record.error_code
+                log_public_message = rag_record.public_message
+            elif insufficient_evidence:
                 log_status = "insufficient_evidence"
 
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
 
-        # Persist assistant turn
+        # Persist assistant turn (client-safe fields only; internal_error is excluded from serialization)
         self.sessions.append_message(
             session_id=session.session_id,
             role="assistant",
@@ -304,8 +318,9 @@ class SupportAgentService:
             request_id=request_id,
         )
 
-        # Persist structured request log in SQLite
+        # Persist structured request log in SQLite (client-safe fields only)
         self.sessions.record_request_log(
+            owner_id=owner_id,
             request_id=request_id,
             session_id=session.session_id,
             endpoint="/api/chat",
@@ -315,23 +330,36 @@ class SupportAgentService:
             handoff_ticket_id=handoff_ticket.ticket_id if handoff_ticket else None,
             insufficient_evidence=insufficient_evidence,
             status=log_status,
-            error_message=log_error,
+            error_code=log_error_code,
+            public_message=log_public_message,
             latency_ms=latency_ms,
         )
 
-        # Emit structured JSON log to stdout
+        # Emit structured JSON log to server stdout (includes server-only internal_errors)
+        internal_errors = [
+            {
+                "tool_name": t.tool_name,
+                "error_code": t.error_code,
+                "internal_error": t.internal_error,
+            }
+            for t in tool_calls
+            if t.internal_error
+        ]
         logger.info(
             json.dumps(
                 {
                     "event": "chat_request_completed",
                     "request_id": request_id,
                     "session_id": session.session_id,
+                    "owner_id": owner_id,
                     "status": log_status,
                     "latency_ms": latency_ms,
                     "insufficient_evidence": insufficient_evidence,
                     "handoff_ticket_id": handoff_ticket.ticket_id if handoff_ticket else None,
                     "tool_calls": [t.model_dump() for t in tool_calls],
-                    "error": log_error,
+                    "error_code": log_error_code,
+                    "public_message": log_public_message,
+                    "internal_errors": internal_errors,
                 }
             )
         )

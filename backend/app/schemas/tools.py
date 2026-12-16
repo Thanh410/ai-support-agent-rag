@@ -37,4 +37,5 @@ class ToolCallRecord(BaseModel):
     latency_ms: float
     result_summary: str
     error_code: str | None = None
-    error_message: str | None = None
+    public_message: str | None = None
+    internal_error: str | None = Field(default=None, exclude=True)

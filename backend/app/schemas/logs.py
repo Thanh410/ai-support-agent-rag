@@ -16,7 +16,8 @@ class RequestLogEntry(BaseModel):
     handoff_ticket_id: str | None = None
     insufficient_evidence: bool = False
     status: str
-    error_message: str | None = None
+    error_code: str | None = None
+    public_message: str | None = None
     latency_ms: float
     created_at: str
 

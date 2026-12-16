@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -12,6 +14,19 @@ class EvalMetrics(BaseModel):
     out_of_scope_refusal_rate: float
     avg_top_score_in_scope: float
     avg_top_score_out_of_scope: float
+
+
+class EvalThresholds(BaseModel):
+    min_recall_at_k: float
+    min_citation_accuracy: float
+    min_refusal_rate: float
+
+
+class EvalGateCheck(BaseModel):
+    metric: str
+    value: float
+    threshold: float
+    status: Literal["PASS", "FAIL"]
 
 
 class EvalCaseResult(BaseModel):
@@ -37,5 +52,8 @@ class EvalReportResponse(BaseModel):
     threshold: float
     top_k: int
     rerun_command: str
+    overall_status: Literal["PASS", "FAIL"] = "PASS"
+    thresholds: EvalThresholds | None = None
+    gate_checks: list[EvalGateCheck] = Field(default_factory=list)
     metrics: EvalMetrics
     cases: list[EvalCaseResult]

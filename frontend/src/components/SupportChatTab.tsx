@@ -95,7 +95,7 @@ function ToolBadge({ call }: { call: ToolCallRecord }) {
       </div>
       <div className="mt-1 text-[11px] text-[#334155]">
         {call.result_summary}
-        {call.error_message ? ` — ${call.error_message}` : ""}
+        {call.public_message ? ` — ${call.public_message}` : ""}
       </div>
     </div>
   );

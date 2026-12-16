@@ -38,7 +38,9 @@ def test_structured_request_and_session_logs(client):
     assert latest["handoff_triggered"] is True
     assert latest["handoff_ticket_id"] == r2["handoff"]["ticket_id"]
     assert latest["status"] == "tool_error_handoff"
-    assert latest["error_message"] is not None
+    assert latest["error_code"] == "TOOL_ERROR"
+    assert latest["public_message"] is not None
+    assert "error_message" not in latest
     assert latest["latency_ms"] >= 0
     assert len(latest["tool_calls"]) == 2
 

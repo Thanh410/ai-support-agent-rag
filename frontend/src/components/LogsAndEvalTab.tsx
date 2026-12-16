@@ -76,6 +76,17 @@ export function LogsAndEvalTab() {
           </div>
           {evalReport && (
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#475569]">
+              {evalReport.overall_status && (
+                <span
+                  className={`rounded border px-2 py-1 font-semibold ${
+                    evalReport.overall_status === "PASS"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-red-200 bg-red-50 text-red-700"
+                  }`}
+                >
+                  gate: {evalReport.overall_status}
+                </span>
+              )}
               <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1">
                 provider: {evalReport.llm_provider}
               </span>
@@ -118,7 +129,7 @@ export function LogsAndEvalTab() {
                   {(evalReport.metrics.citation_accuracy * 100).toFixed(1)}%
                 </div>
                 <div className="mt-0.5 text-[11px] text-[#64748B]">
-                  Exact source + answer keywords
+                  Exact source + cited chunk keywords
                 </div>
               </div>
 
@@ -298,9 +309,10 @@ export function LogsAndEvalTab() {
                   </div>
                 )}
 
-                {entry.error_message && (
+                {(entry.error_code || entry.public_message) && (
                   <div className="mt-1.5 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 font-mono text-[11px] text-red-700">
-                    Error: {entry.error_message}
+                    {entry.error_code ? `[${entry.error_code}] ` : ""}
+                    {entry.public_message || "Request encountered an error."}
                   </div>
                 )}
 

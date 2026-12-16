@@ -1,9 +1,35 @@
 {
-  "generated_at": "2026-12-16T15:12:58.681261+00:00",
+  "generated_at": "2026-12-16T15:26:41.459868+00:00",
   "llm_provider": "mock",
   "threshold": 0.22,
   "top_k": 3,
-  "rerun_command": "cd backend && python eval/run_rag_eval.py",
+  "rerun_command": "cd backend && .\\.venv\\Scripts\\python eval/run_rag_eval.py",
+  "overall_status": "PASS",
+  "thresholds": {
+    "min_recall_at_k": 0.9,
+    "min_citation_accuracy": 0.9,
+    "min_refusal_rate": 0.9
+  },
+  "gate_checks": [
+    {
+      "metric": "recall_at_3",
+      "value": 1.0,
+      "threshold": 0.9,
+      "status": "PASS"
+    },
+    {
+      "metric": "citation_accuracy",
+      "value": 1.0,
+      "threshold": 0.9,
+      "status": "PASS"
+    },
+    {
+      "metric": "out_of_scope_refusal_rate",
+      "value": 1.0,
+      "threshold": 0.9,
+      "status": "PASS"
+    }
+  ],
   "metrics": {
     "total_cases": 15,
     "in_scope_cases": 12,
@@ -37,7 +63,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: shipping_policy.md (score=0.3621, matched_kw=3/3)"
+      "notes": "Top citation: shipping_policy.md (score=0.3621, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-02",
@@ -61,7 +87,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: shipping_policy.md (score=0.3170, matched_kw=3/3)"
+      "notes": "Top citation: shipping_policy.md (score=0.3170, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-03",
@@ -85,7 +111,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: shipping_policy.md (score=0.3720, matched_kw=3/3)"
+      "notes": "Top citation: shipping_policy.md (score=0.3720, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-04",
@@ -109,7 +135,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: return_refund_policy.md (score=0.3609, matched_kw=3/3)"
+      "notes": "Top citation: return_refund_policy.md (score=0.3609, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-05",
@@ -133,7 +159,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: return_refund_policy.md (score=0.4921, matched_kw=2/3)"
+      "notes": "Top citation: return_refund_policy.md (score=0.4921, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-06",
@@ -157,7 +183,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: return_refund_policy.md (score=0.2872, matched_kw=3/3)"
+      "notes": "Top citation: return_refund_policy.md (score=0.2872, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-07",
@@ -180,7 +206,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: return_refund_policy.md (score=0.4863, matched_kw=2/2)"
+      "notes": "Top citation: return_refund_policy.md (score=0.4863, cited_chunk_kw=2/2)"
     },
     {
       "id": "EVAL-08",
@@ -204,7 +230,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: warranty_policy.md (score=0.4095, matched_kw=3/3)"
+      "notes": "Top citation: warranty_policy.md (score=0.4095, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-09",
@@ -228,7 +254,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: warranty_policy.md (score=0.3676, matched_kw=3/3)"
+      "notes": "Top citation: warranty_policy.md (score=0.3676, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-10",
@@ -252,7 +278,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: warranty_policy.md (score=0.4502, matched_kw=3/3)"
+      "notes": "Top citation: warranty_policy.md (score=0.4502, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-11",
@@ -276,7 +302,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: payment_account_faq.md (score=0.3528, matched_kw=3/3)"
+      "notes": "Top citation: payment_account_faq.md (score=0.3528, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-12",
@@ -300,7 +326,7 @@
       "citation_accurate": true,
       "refusal_correct": null,
       "passed": true,
-      "notes": "Top citation: payment_account_faq.md (score=0.2920, matched_kw=3/3)"
+      "notes": "Top citation: payment_account_faq.md (score=0.2920, cited_chunk_kw=3/3)"
     },
     {
       "id": "EVAL-13",

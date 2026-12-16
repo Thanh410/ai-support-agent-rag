@@ -3,13 +3,15 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import re
 import uuid
 from pathlib import Path
+from typing import Any, Protocol
 
 from pypdf import PdfReader
 
-from app.config import Settings
+from app.config import DEFAULT_MAX_UPLOAD_BYTES, Settings
 from app.db import Database, utc_now_iso
 from app.schemas.documents import (
     Citation,
@@ -21,15 +23,49 @@ from app.schemas.documents import (
 )
 from app.services.llm import LLMService, cosine_similarity
 
+logger = logging.getLogger("support_agent.rag")
+
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".md", ".txt", ".pdf"})
-MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_FILE_SIZE_BYTES = DEFAULT_MAX_UPLOAD_BYTES  # 10 MB
+UPLOAD_READ_CHUNK_SIZE = 65536  # 64 KB
 
 
 class DocumentValidationError(Exception):
-    """Raised when an uploaded document fails format, size, or extraction validation."""
+    """Raised when an uploaded document fails format or extraction validation."""
 
 
-def extract_text_from_bytes(filename: str, raw_bytes: bytes) -> str:
+class DocumentTooLargeError(Exception):
+    """Raised when an uploaded document exceeds the configured MAX_UPLOAD_BYTES limit."""
+
+
+class _AsyncChunkReadable(Protocol):
+    async def read(self, size: int = -1) -> bytes: ...
+
+
+async def read_upload_bounded(
+    file: _AsyncChunkReadable,
+    max_bytes: int = MAX_FILE_SIZE_BYTES,
+    chunk_size: int = UPLOAD_READ_CHUNK_SIZE,
+) -> bytes:
+    """Stream-read an uploaded file in chunks and abort immediately if it exceeds max_bytes."""
+    buffer = bytearray()
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        buffer.extend(chunk)
+        if len(buffer) > max_bytes:
+            raise DocumentTooLargeError(
+                f"Uploaded file exceeds maximum allowed size of {max_bytes} bytes."
+            )
+    return bytes(buffer)
+
+
+def extract_text_from_bytes(
+    filename: str,
+    raw_bytes: bytes,
+    max_file_size_bytes: int = MAX_FILE_SIZE_BYTES,
+) -> str:
     if not filename or not filename.strip():
         raise DocumentValidationError("Filename is required.")
 
@@ -43,9 +79,9 @@ def extract_text_from_bytes(filename: str, raw_bytes: bytes) -> str:
     if not raw_bytes:
         raise DocumentValidationError("Uploaded file is empty (0 bytes).")
 
-    if len(raw_bytes) > MAX_FILE_SIZE_BYTES:
-        raise DocumentValidationError(
-            f"File exceeds maximum allowed size of {MAX_FILE_SIZE_BYTES // (1024 * 1024)} MB."
+    if len(raw_bytes) > max_file_size_bytes:
+        raise DocumentTooLargeError(
+            f"Uploaded file exceeds maximum allowed size of {max_file_size_bytes} bytes."
         )
 
     if ext == ".pdf":
@@ -58,9 +94,13 @@ def extract_text_from_bytes(filename: str, raw_bytes: bytes) -> str:
                     pages_text.append(extracted.strip())
             text = "\n\n".join(pages_text)
         except Exception as exc:
-            raise DocumentValidationError(
-                f"Corrupt or unreadable PDF file: {exc}"
-            ) from exc
+            logger.warning(
+                "PDF extraction failed for filename=%s: %s: %s",
+                filename,
+                type(exc).__name__,
+                exc,
+            )
+            raise DocumentValidationError("Corrupt or unreadable PDF file.") from exc
     else:
         if b"\x00" in raw_bytes:
             raise DocumentValidationError(
@@ -200,7 +240,12 @@ class RAGService:
                     if file_path.suffix.lower() == ".pdf"
                     else "text/plain"
                 )
-                self.ingest_file(file_path.name, raw, content_type=ctype)
+                self.ingest_file(
+                    file_path.name,
+                    raw,
+                    content_type=ctype,
+                    enforce_upload_limit=False,
+                )
                 seeded += 1
         return seeded
 
@@ -209,9 +254,19 @@ class RAGService:
         filename: str,
         raw_bytes: bytes,
         content_type: str = "application/octet-stream",
+        *,
+        enforce_upload_limit: bool = True,
     ) -> DocumentInfo:
         safe_filename = Path(filename).name
-        text = extract_text_from_bytes(safe_filename, raw_bytes)
+        text = extract_text_from_bytes(
+            safe_filename,
+            raw_bytes,
+            max_file_size_bytes=(
+                self.settings.max_upload_bytes
+                if enforce_upload_limit
+                else MAX_FILE_SIZE_BYTES
+            ),
+        )
         chunks = split_into_overlapping_chunks(
             text,
             chunk_size=self.settings.rag_chunk_size,

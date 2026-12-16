@@ -6,6 +6,7 @@ export interface HealthStatus {
   order_count: number;
   session_count: number;
   llm_provider: string;
+  demo_mode?: boolean;
 }
 
 export interface Citation {
@@ -25,7 +26,7 @@ export interface ToolCallRecord {
   latency_ms: number;
   result_summary: string;
   error_code?: string | null;
-  error_message?: string | null;
+  public_message?: string | null;
 }
 
 export interface HandoffTicket {
@@ -129,7 +130,8 @@ export interface RequestLogEntry {
   handoff_ticket_id: string | null;
   insufficient_evidence: boolean;
   status: string;
-  error_message: string | null;
+  error_code: string | null;
+  public_message: string | null;
   latency_ms: number;
   created_at: string;
 }
@@ -148,6 +150,19 @@ export interface EvalMetrics {
   out_of_scope_refusal_rate: number;
   avg_top_score_in_scope: number;
   avg_top_score_out_of_scope: number;
+}
+
+export interface EvalThresholds {
+  min_recall_at_k: number;
+  min_citation_accuracy: number;
+  min_refusal_rate: number;
+}
+
+export interface EvalGateCheck {
+  metric: string;
+  value: number;
+  threshold: number;
+  status: "PASS" | "FAIL";
 }
 
 export interface EvalCaseResult {
@@ -173,6 +188,9 @@ export interface EvalReportResponse {
   threshold: number;
   top_k: number;
   rerun_command: string;
+  overall_status?: "PASS" | "FAIL";
+  thresholds?: EvalThresholds | null;
+  gate_checks?: EvalGateCheck[];
   metrics: EvalMetrics;
   cases: EvalCaseResult[];
 }

@@ -3,10 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DEMO_API_KEY = "demo-support-agent-key-2026"
+DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 class Settings(BaseSettings):
@@ -14,6 +16,12 @@ class Settings(BaseSettings):
         env_file=str(BACKEND_ROOT.parent / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
+    )
+
+    demo_mode: bool = Field(default=True, alias="DEMO_MODE")
+    app_api_key: str = Field(default="", alias="APP_API_KEY")
+    max_upload_bytes: int = Field(
+        default=DEFAULT_MAX_UPLOAD_BYTES, ge=1, alias="MAX_UPLOAD_BYTES"
     )
 
     llm_provider: Literal["mock", "gemini", "openai"] = Field(
@@ -77,6 +85,19 @@ class Settings(BaseSettings):
 
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @model_validator(mode="after")
+    def validate_security_settings(self) -> "Settings":
+        cleaned_key = self.app_api_key.strip()
+        if not self.demo_mode:
+            if not cleaned_key:
+                raise ValueError(
+                    "APP_API_KEY must be configured when DEMO_MODE=false."
+                )
+            self.app_api_key = cleaned_key
+        else:
+            self.app_api_key = cleaned_key or DEFAULT_DEMO_API_KEY
+        return self
 
 
 def get_settings() -> Settings:

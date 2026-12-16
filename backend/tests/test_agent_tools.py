@@ -85,9 +85,9 @@ def test_lookup_order_tool_error_deterministic_and_injected(client, make_client)
     assert body["handoff"] is not None
     assert body["tool_calls"][1]["tool_name"] == "escalate_to_human"
 
-    # 2. Injected upstream exception
+    # 2. Injected upstream exception must NOT leak raw internal error text to client
     def failing_order_provider(_order_id: str):
-        raise RuntimeError("Database connection reset by peer")
+        raise RuntimeError("Database connection reset by peer at internal-orders.corp:5432")
 
     err_client = make_client(
         auto_seed=True,
@@ -101,5 +101,9 @@ def test_lookup_order_tool_error_deterministic_and_injected(client, make_client)
     body2 = resp2.json()
     assert body2["tool_calls"][0]["status"] == "error"
     assert body2["tool_calls"][0]["error_code"] == "TOOL_ERROR"
-    assert "connection reset" in (body2["tool_calls"][0]["error_message"] or "").lower()
+    assert body2["tool_calls"][0]["public_message"]
+    assert "error_message" not in body2["tool_calls"][0]
+    assert "internal_error" not in body2["tool_calls"][0]
+    assert "connection reset" not in (body2["tool_calls"][0]["public_message"] or "").lower()
+    assert "internal-orders.corp" not in resp2.text
     assert body2["handoff"] is not None

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
+import logging
 import time
 from typing import Any, Callable
 
@@ -15,6 +17,8 @@ from app.schemas.tools import (
 )
 from app.services.rag import RAGService
 from app.services.sessions import SessionService
+
+logger = logging.getLogger("support_agent.tools")
 
 
 class ToolTimeoutError(Exception):
@@ -96,7 +100,23 @@ class ToolExecutor:
         except (concurrent.futures.TimeoutError, TimeoutError, ToolTimeoutError) as exc:
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             executor.shutdown(wait=False, cancel_futures=True)
-            msg = str(exc) or f"lookup_order timed out after {self.timeout_seconds:.1f}s"
+            internal_msg = (
+                f"{type(exc).__name__}: {exc}"
+                if str(exc)
+                else f"lookup_order timed out after {self.timeout_seconds:.1f}s"
+            )
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "tool_execution_timeout",
+                        "tool_name": "lookup_order",
+                        "order_id": order_id,
+                        "error_code": "TOOL_TIMEOUT",
+                        "latency_ms": elapsed_ms,
+                        "internal_error": internal_msg,
+                    }
+                )
+            )
             return None, ToolCallRecord(
                 tool_name="lookup_order",
                 arguments={"order_id": order_id},
@@ -104,11 +124,25 @@ class ToolExecutor:
                 latency_ms=elapsed_ms,
                 result_summary="Order lookup timed out",
                 error_code="TOOL_TIMEOUT",
-                error_message=msg,
+                public_message="Order lookup timed out. A support specialist will assist you.",
+                internal_error=internal_msg,
             )
         except Exception as exc:
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             executor.shutdown(wait=False)
+            internal_msg = f"{type(exc).__name__}: {exc}"
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "tool_execution_error",
+                        "tool_name": "lookup_order",
+                        "order_id": order_id,
+                        "error_code": "TOOL_ERROR",
+                        "latency_ms": elapsed_ms,
+                        "internal_error": internal_msg,
+                    }
+                )
+            )
             return None, ToolCallRecord(
                 tool_name="lookup_order",
                 arguments={"order_id": order_id},
@@ -116,7 +150,8 @@ class ToolExecutor:
                 latency_ms=elapsed_ms,
                 result_summary="Order lookup failed with upstream error",
                 error_code="TOOL_ERROR",
-                error_message=str(exc) or "Unexpected order service error",
+                public_message="Order service is temporarily unavailable. A support specialist will assist you.",
+                internal_error=internal_msg,
             )
         else:
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -130,7 +165,7 @@ class ToolExecutor:
                 latency_ms=elapsed_ms,
                 result_summary=f"Order {order_id} was not found",
                 error_code="ORDER_NOT_FOUND",
-                error_message=f"No order matches ID '{order_id}'.",
+                public_message=f"No order matches ID '{order_id}'.",
             )
 
         return order, ToolCallRecord(
@@ -163,6 +198,18 @@ class ToolExecutor:
             )
         except Exception as exc:
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            internal_msg = f"{type(exc).__name__}: {exc}"
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "tool_execution_error",
+                        "tool_name": "search_knowledge_base",
+                        "error_code": "TOOL_ERROR",
+                        "latency_ms": elapsed_ms,
+                        "internal_error": internal_msg,
+                    }
+                )
+            )
             empty_res = RagQueryResponse(
                 query=validated.query,
                 answer="Knowledge base search is temporarily unavailable.",
@@ -178,7 +225,8 @@ class ToolExecutor:
                 latency_ms=elapsed_ms,
                 result_summary="Knowledge base search failed",
                 error_code="TOOL_ERROR",
-                error_message=str(exc),
+                public_message="Knowledge base search is temporarily unavailable. Please try again shortly.",
+                internal_error=internal_msg,
             )
 
     def escalate_to_human(

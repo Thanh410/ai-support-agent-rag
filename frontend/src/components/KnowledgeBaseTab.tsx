@@ -130,7 +130,7 @@ export function KnowledgeBaseTab({ onDataChanged }: KnowledgeBaseTabProps) {
                 {uploading ? "Extracting & indexing chunks..." : "Click to upload a policy document"}
               </span>
               <span className="mt-1 text-[11px] text-[#64748B]">
-                Empty files, unsupported extensions, or corrupt PDFs return strict HTTP 400 validation
+                Empty files, unsupported extensions, or corrupt PDFs return HTTP 400; files over 10 MB return HTTP 413
               </span>
             </label>
           </div>
