@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import concurrent.futures
+import time
+from typing import Any, Callable
+
+from app.db import Database
+from app.schemas.chat import HandoffTicket
+from app.schemas.documents import RagQueryResponse
+from app.schemas.tools import (
+    EscalateToHumanArgs,
+    LookupOrderArgs,
+    SearchKnowledgeBaseArgs,
+    ToolCallRecord,
+)
+from app.services.rag import RAGService
+from app.services.sessions import SessionService
+
+
+class ToolTimeoutError(Exception):
+    """Raised when a tool exceeds its execution timeout."""
+
+
+class ToolExecutionError(Exception):
+    """Raised when an upstream tool encounters an unrecoverable error."""
+
+
+OrderLookupHook = Callable[[str], dict[str, Any] | None]
+
+
+class ToolExecutor:
+    """Pydantic-validated tool calling registry and safe executor with timeout/error isolation."""
+
+    def __init__(
+        self,
+        db: Database,
+        rag: RAGService,
+        sessions: SessionService,
+        timeout_seconds: float = 3.0,
+        order_lookup_override: OrderLookupHook | None = None,
+    ) -> None:
+        self.db = db
+        self.rag = rag
+        self.sessions = sessions
+        self.timeout_seconds = timeout_seconds
+        self.order_lookup_override = order_lookup_override
+
+    @staticmethod
+    def get_tool_schemas() -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "lookup_order",
+                "description": "Look up customer order status, items, carrier, tracking number, and delivery ETA by order ID.",
+                "parameters": LookupOrderArgs.model_json_schema(),
+            },
+            {
+                "name": "search_knowledge_base",
+                "description": "Semantic search over indexed support policies and FAQs returning grounded answer and citations.",
+                "parameters": SearchKnowledgeBaseArgs.model_json_schema(),
+            },
+            {
+                "name": "escalate_to_human",
+                "description": "Create a human support handoff ticket with reason and conversation summary.",
+                "parameters": EscalateToHumanArgs.model_json_schema(),
+            },
+        ]
+
+    def _raw_order_lookup(self, order_id: str) -> dict[str, Any] | None:
+        normalized = order_id.strip().upper()
+        # Deterministic fault-injection order IDs for end-to-end demo & automated verification
+        if normalized in {"ORD-TIMEOUT", "ORD-9998"}:
+            raise ToolTimeoutError(
+                f"Order service did not respond within {self.timeout_seconds:.1f}s for {normalized}."
+            )
+        if normalized in {"ORD-ERROR", "ORD-9999"}:
+            raise ToolExecutionError(
+                f"Order service returned upstream 503 Unavailable for {normalized}."
+            )
+
+        if self.order_lookup_override is not None:
+            return self.order_lookup_override(normalized)
+
+        return self.db.get_order(normalized)
+
+    def lookup_order(
+        self, args: LookupOrderArgs
+    ) -> tuple[dict[str, Any] | None, ToolCallRecord]:
+        validated = LookupOrderArgs.model_validate(args.model_dump())
+        order_id = validated.order_id.strip().upper()
+        started = time.perf_counter()
+
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(self._raw_order_lookup, order_id)
+        try:
+            order = future.result(timeout=self.timeout_seconds)
+        except (concurrent.futures.TimeoutError, TimeoutError, ToolTimeoutError) as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            executor.shutdown(wait=False, cancel_futures=True)
+            msg = str(exc) or f"lookup_order timed out after {self.timeout_seconds:.1f}s"
+            return None, ToolCallRecord(
+                tool_name="lookup_order",
+                arguments={"order_id": order_id},
+                status="timeout",
+                latency_ms=elapsed_ms,
+                result_summary="Order lookup timed out",
+                error_code="TOOL_TIMEOUT",
+                error_message=msg,
+            )
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            executor.shutdown(wait=False)
+            return None, ToolCallRecord(
+                tool_name="lookup_order",
+                arguments={"order_id": order_id},
+                status="error",
+                latency_ms=elapsed_ms,
+                result_summary="Order lookup failed with upstream error",
+                error_code="TOOL_ERROR",
+                error_message=str(exc) or "Unexpected order service error",
+            )
+        else:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            executor.shutdown(wait=False)
+
+        if order is None:
+            return None, ToolCallRecord(
+                tool_name="lookup_order",
+                arguments={"order_id": order_id},
+                status="not_found",
+                latency_ms=elapsed_ms,
+                result_summary=f"Order {order_id} was not found",
+                error_code="ORDER_NOT_FOUND",
+                error_message=f"No order matches ID '{order_id}'.",
+            )
+
+        return order, ToolCallRecord(
+            tool_name="lookup_order",
+            arguments={"order_id": order_id},
+            status="success",
+            latency_ms=elapsed_ms,
+            result_summary=f"Found {order['order_id']} ({order['status']}, ${order['total_amount']:.2f})",
+        )
+
+    def search_knowledge_base(
+        self, args: SearchKnowledgeBaseArgs
+    ) -> tuple[RagQueryResponse, ToolCallRecord]:
+        validated = SearchKnowledgeBaseArgs.model_validate(args.model_dump())
+        started = time.perf_counter()
+        try:
+            rag_res = self.rag.query(query=validated.query, top_k=validated.top_k)
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            summary = (
+                f"Insufficient evidence (top_score={rag_res.top_score:.3f} < {rag_res.threshold})"
+                if rag_res.insufficient_evidence
+                else f"Retrieved {len(rag_res.citations)} citations (top_score={rag_res.top_score:.3f})"
+            )
+            return rag_res, ToolCallRecord(
+                tool_name="search_knowledge_base",
+                arguments={"query": validated.query, "top_k": validated.top_k},
+                status="success",
+                latency_ms=elapsed_ms,
+                result_summary=summary,
+            )
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            empty_res = RagQueryResponse(
+                query=validated.query,
+                answer="Knowledge base search is temporarily unavailable.",
+                insufficient_evidence=True,
+                citations=[],
+                top_score=0.0,
+                threshold=self.rag.settings.rag_similarity_threshold,
+            )
+            return empty_res, ToolCallRecord(
+                tool_name="search_knowledge_base",
+                arguments={"query": validated.query, "top_k": validated.top_k},
+                status="error",
+                latency_ms=elapsed_ms,
+                result_summary="Knowledge base search failed",
+                error_code="TOOL_ERROR",
+                error_message=str(exc),
+            )
+
+    def escalate_to_human(
+        self, session_id: str, args: EscalateToHumanArgs
+    ) -> tuple[HandoffTicket, ToolCallRecord]:
+        validated = EscalateToHumanArgs.model_validate(args.model_dump())
+        started = time.perf_counter()
+        ticket = self.sessions.create_handoff_ticket(
+            session_id=session_id,
+            reason=validated.reason,
+            summary=validated.summary,
+            priority=validated.priority,
+        )
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        return ticket, ToolCallRecord(
+            tool_name="escalate_to_human",
+            arguments={
+                "reason": validated.reason,
+                "priority": validated.priority,
+            },
+            status="success",
+            latency_ms=elapsed_ms,
+            result_summary=f"Created handoff ticket {ticket.ticket_id} ({ticket.priority})",
+        )

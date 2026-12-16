@@ -1,0 +1,366 @@
+{
+  "generated_at": "2026-12-16T15:12:58.681261+00:00",
+  "llm_provider": "mock",
+  "threshold": 0.22,
+  "top_k": 3,
+  "rerun_command": "cd backend && python eval/run_rag_eval.py",
+  "metrics": {
+    "total_cases": 15,
+    "in_scope_cases": 12,
+    "out_of_scope_cases": 3,
+    "recall_at_3": 1.0,
+    "citation_accuracy": 1.0,
+    "out_of_scope_refusal_rate": 1.0,
+    "avg_top_score_in_scope": 0.3791,
+    "avg_top_score_out_of_scope": 0.1258
+  },
+  "cases": [
+    {
+      "id": "EVAL-01",
+      "question": "How much does standard ground shipping cost and when is it free?",
+      "category": "shipping",
+      "expected_in_scope": true,
+      "expected_source": "shipping_policy.md",
+      "expected_keywords": [
+        "$75",
+        "$7.99",
+        "3 to 5 business days"
+      ],
+      "retrieved_sources": [
+        "shipping_policy.md",
+        "shipping_policy.md",
+        "return_refund_policy.md"
+      ],
+      "top_score": 0.3621,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: shipping_policy.md (score=0.3621, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-02",
+      "question": "How long does international shipping take and who pays customs duties?",
+      "category": "shipping",
+      "expected_in_scope": true,
+      "expected_source": "shipping_policy.md",
+      "expected_keywords": [
+        "DHL",
+        "6 to 12",
+        "customs"
+      ],
+      "retrieved_sources": [
+        "shipping_policy.md",
+        "shipping_policy.md",
+        "warranty_policy.md"
+      ],
+      "top_score": 0.317,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: shipping_policy.md (score=0.3170, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-03",
+      "question": "Can I change my shipping address after the order is already in transit?",
+      "category": "shipping",
+      "expected_in_scope": true,
+      "expected_source": "shipping_policy.md",
+      "expected_keywords": [
+        "processing",
+        "$15",
+        "intercept"
+      ],
+      "retrieved_sources": [
+        "shipping_policy.md",
+        "return_refund_policy.md",
+        "return_refund_policy.md"
+      ],
+      "top_score": 0.372,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: shipping_policy.md (score=0.3720, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-04",
+      "question": "What is the return window for hardware and accessories?",
+      "category": "returns",
+      "expected_in_scope": true,
+      "expected_source": "return_refund_policy.md",
+      "expected_keywords": [
+        "30",
+        "delivery",
+        "original"
+      ],
+      "retrieved_sources": [
+        "return_refund_policy.md",
+        "return_refund_policy.md",
+        "payment_account_faq.md"
+      ],
+      "top_score": 0.3609,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: return_refund_policy.md (score=0.3609, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-05",
+      "question": "Which items are non-returnable unless they arrive defective?",
+      "category": "returns",
+      "expected_in_scope": true,
+      "expected_source": "return_refund_policy.md",
+      "expected_keywords": [
+        "software",
+        "gift cards",
+        "custom-engraved"
+      ],
+      "retrieved_sources": [
+        "return_refund_policy.md",
+        "return_refund_policy.md",
+        "return_refund_policy.md"
+      ],
+      "top_score": 0.4921,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: return_refund_policy.md (score=0.4921, matched_kw=2/3)"
+    },
+    {
+      "id": "EVAL-06",
+      "question": "How long do credit card and PayPal refunds take after inspection?",
+      "category": "returns",
+      "expected_in_scope": true,
+      "expected_source": "return_refund_policy.md",
+      "expected_keywords": [
+        "3 to 5 business days",
+        "PayPal",
+        "24 to 48"
+      ],
+      "retrieved_sources": [
+        "return_refund_policy.md",
+        "return_refund_policy.md",
+        "warranty_policy.md"
+      ],
+      "top_score": 0.2872,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: return_refund_policy.md (score=0.2872, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-07",
+      "question": "What is the return shipping fee for change-of-mind returns and restocking fee?",
+      "category": "returns",
+      "expected_in_scope": true,
+      "expected_source": "return_refund_policy.md",
+      "expected_keywords": [
+        "$9.95",
+        "15%"
+      ],
+      "retrieved_sources": [
+        "return_refund_policy.md",
+        "return_refund_policy.md",
+        "shipping_policy.md"
+      ],
+      "top_score": 0.4863,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: return_refund_policy.md (score=0.4863, matched_kw=2/2)"
+    },
+    {
+      "id": "EVAL-08",
+      "question": "How long is the standard warranty for new and refurbished NovaTech electronics?",
+      "category": "warranty",
+      "expected_in_scope": true,
+      "expected_source": "warranty_policy.md",
+      "expected_keywords": [
+        "12-month",
+        "6-month",
+        "Refurbished"
+      ],
+      "retrieved_sources": [
+        "warranty_policy.md",
+        "warranty_policy.md",
+        "warranty_policy.md"
+      ],
+      "top_score": 0.4095,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: warranty_policy.md (score=0.4095, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-09",
+      "question": "Does NovaTech Care+ cover accidental damage and what is the deductible?",
+      "category": "warranty",
+      "expected_in_scope": true,
+      "expected_source": "warranty_policy.md",
+      "expected_keywords": [
+        "36 months",
+        "accidental damage",
+        "$49"
+      ],
+      "retrieved_sources": [
+        "warranty_policy.md",
+        "warranty_policy.md",
+        "warranty_policy.md"
+      ],
+      "top_score": 0.3676,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: warranty_policy.md (score=0.3676, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-10",
+      "question": "How do I file a warranty claim and get an RMA number?",
+      "category": "warranty",
+      "expected_in_scope": true,
+      "expected_source": "warranty_policy.md",
+      "expected_keywords": [
+        "serial number",
+        "RMA",
+        "24 hours"
+      ],
+      "retrieved_sources": [
+        "warranty_policy.md",
+        "warranty_policy.md",
+        "warranty_policy.md"
+      ],
+      "top_score": 0.4502,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: warranty_policy.md (score=0.4502, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-11",
+      "question": "What payment methods are accepted and can I pay with cryptocurrency?",
+      "category": "payment_account",
+      "expected_in_scope": true,
+      "expected_source": "payment_account_faq.md",
+      "expected_keywords": [
+        "Visa",
+        "PayPal",
+        "cryptocurrency"
+      ],
+      "retrieved_sources": [
+        "payment_account_faq.md",
+        "payment_account_faq.md",
+        "return_refund_policy.md"
+      ],
+      "top_score": 0.3528,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: payment_account_faq.md (score=0.3528, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-12",
+      "question": "How long is a password reset link valid and when does an account lock?",
+      "category": "payment_account",
+      "expected_in_scope": true,
+      "expected_source": "payment_account_faq.md",
+      "expected_keywords": [
+        "30 minutes",
+        "15 minutes",
+        "5 consecutive"
+      ],
+      "retrieved_sources": [
+        "payment_account_faq.md",
+        "payment_account_faq.md",
+        "return_refund_policy.md"
+      ],
+      "top_score": 0.292,
+      "insufficient_evidence": false,
+      "recall_hit": true,
+      "citation_accurate": true,
+      "refusal_correct": null,
+      "passed": true,
+      "notes": "Top citation: payment_account_faq.md (score=0.2920, matched_kw=3/3)"
+    },
+    {
+      "id": "EVAL-13",
+      "question": "What is the traditional recipe for cooking Vietnamese pho broth from scratch?",
+      "category": "out_of_scope",
+      "expected_in_scope": false,
+      "expected_source": null,
+      "expected_keywords": [],
+      "retrieved_sources": [
+        "shipping_policy.md",
+        "shipping_policy.md",
+        "return_refund_policy.md"
+      ],
+      "top_score": 0.1191,
+      "insufficient_evidence": true,
+      "recall_hit": null,
+      "citation_accurate": null,
+      "refusal_correct": true,
+      "passed": true,
+      "notes": "Correctly refused (top_score=0.1191 < 0.22)"
+    },
+    {
+      "id": "EVAL-14",
+      "question": "Who won the 2022 FIFA World Cup final and what was the penalty shootout score?",
+      "category": "out_of_scope",
+      "expected_in_scope": false,
+      "expected_source": null,
+      "expected_keywords": [],
+      "retrieved_sources": [
+        "payment_account_faq.md",
+        "warranty_policy.md",
+        "payment_account_faq.md"
+      ],
+      "top_score": 0.0996,
+      "insufficient_evidence": true,
+      "recall_hit": null,
+      "citation_accurate": null,
+      "refusal_correct": true,
+      "passed": true,
+      "notes": "Correctly refused (top_score=0.0996 < 0.22)"
+    },
+    {
+      "id": "EVAL-15",
+      "question": "What are the opening hours of the NovaTech flagship cafe in Tokyo Shibuya?",
+      "category": "out_of_scope",
+      "expected_in_scope": false,
+      "expected_source": null,
+      "expected_keywords": [],
+      "retrieved_sources": [
+        "warranty_policy.md",
+        "payment_account_faq.md",
+        "warranty_policy.md"
+      ],
+      "top_score": 0.1586,
+      "insufficient_evidence": true,
+      "recall_hit": null,
+      "citation_accurate": null,
+      "refusal_correct": true,
+      "passed": true,
+      "notes": "Correctly refused (top_score=0.1586 < 0.22)"
+    }
+  ]
+}

@@ -1,0 +1,122 @@
+[
+  {
+    "id": "EVAL-01",
+    "category": "shipping",
+    "question": "How much does standard ground shipping cost and when is it free?",
+    "expected_in_scope": true,
+    "expected_source": "shipping_policy.md",
+    "expected_keywords": ["$75", "$7.99", "3 to 5 business days"]
+  },
+  {
+    "id": "EVAL-02",
+    "category": "shipping",
+    "question": "How long does international shipping take and who pays customs duties?",
+    "expected_in_scope": true,
+    "expected_source": "shipping_policy.md",
+    "expected_keywords": ["DHL", "6 to 12", "customs"]
+  },
+  {
+    "id": "EVAL-03",
+    "category": "shipping",
+    "question": "Can I change my shipping address after the order is already in transit?",
+    "expected_in_scope": true,
+    "expected_source": "shipping_policy.md",
+    "expected_keywords": ["processing", "$15", "intercept"]
+  },
+  {
+    "id": "EVAL-04",
+    "category": "returns",
+    "question": "What is the return window for hardware and accessories?",
+    "expected_in_scope": true,
+    "expected_source": "return_refund_policy.md",
+    "expected_keywords": ["30", "delivery", "original"]
+  },
+  {
+    "id": "EVAL-05",
+    "category": "returns",
+    "question": "Which items are non-returnable unless they arrive defective?",
+    "expected_in_scope": true,
+    "expected_source": "return_refund_policy.md",
+    "expected_keywords": ["software", "gift cards", "custom-engraved"]
+  },
+  {
+    "id": "EVAL-06",
+    "category": "returns",
+    "question": "How long do credit card and PayPal refunds take after inspection?",
+    "expected_in_scope": true,
+    "expected_source": "return_refund_policy.md",
+    "expected_keywords": ["3 to 5 business days", "PayPal", "24 to 48"]
+  },
+  {
+    "id": "EVAL-07",
+    "category": "returns",
+    "question": "What is the return shipping fee for change-of-mind returns and restocking fee?",
+    "expected_in_scope": true,
+    "expected_source": "return_refund_policy.md",
+    "expected_keywords": ["$9.95", "15%"]
+  },
+  {
+    "id": "EVAL-08",
+    "category": "warranty",
+    "question": "How long is the standard warranty for new and refurbished NovaTech electronics?",
+    "expected_in_scope": true,
+    "expected_source": "warranty_policy.md",
+    "expected_keywords": ["12-month", "6-month", "Refurbished"]
+  },
+  {
+    "id": "EVAL-09",
+    "category": "warranty",
+    "question": "Does NovaTech Care+ cover accidental damage and what is the deductible?",
+    "expected_in_scope": true,
+    "expected_source": "warranty_policy.md",
+    "expected_keywords": ["36 months", "accidental damage", "$49"]
+  },
+  {
+    "id": "EVAL-10",
+    "category": "warranty",
+    "question": "How do I file a warranty claim and get an RMA number?",
+    "expected_in_scope": true,
+    "expected_source": "warranty_policy.md",
+    "expected_keywords": ["serial number", "RMA", "24 hours"]
+  },
+  {
+    "id": "EVAL-11",
+    "category": "payment_account",
+    "question": "What payment methods are accepted and can I pay with cryptocurrency?",
+    "expected_in_scope": true,
+    "expected_source": "payment_account_faq.md",
+    "expected_keywords": ["Visa", "PayPal", "cryptocurrency"]
+  },
+  {
+    "id": "EVAL-12",
+    "category": "payment_account",
+    "question": "How long is a password reset link valid and when does an account lock?",
+    "expected_in_scope": true,
+    "expected_source": "payment_account_faq.md",
+    "expected_keywords": ["30 minutes", "15 minutes", "5 consecutive"]
+  },
+  {
+    "id": "EVAL-13",
+    "category": "out_of_scope",
+    "question": "What is the traditional recipe for cooking Vietnamese pho broth from scratch?",
+    "expected_in_scope": false,
+    "expected_source": null,
+    "expected_keywords": []
+  },
+  {
+    "id": "EVAL-14",
+    "category": "out_of_scope",
+    "question": "Who won the 2022 FIFA World Cup final and what was the penalty shootout score?",
+    "expected_in_scope": false,
+    "expected_source": null,
+    "expected_keywords": []
+  },
+  {
+    "id": "EVAL-15",
+    "category": "out_of_scope",
+    "question": "What are the opening hours of the NovaTech flagship cafe in Tokyo Shibuya?",
+    "expected_in_scope": false,
+    "expected_source": null,
+    "expected_keywords": []
+  }
+]

@@ -1,0 +1,486 @@
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import struct
+from typing import Sequence
+
+import httpx
+
+from app.config import Settings
+from app.schemas.documents import SearchChunkResult
+
+EMBEDDING_DIM = 512
+
+STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "about",
+        "after",
+        "all",
+        "also",
+        "am",
+        "an",
+        "and",
+        "any",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "being",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "doing",
+        "for",
+        "from",
+        "get",
+        "give",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "here",
+        "him",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "let",
+        "may",
+        "me",
+        "might",
+        "more",
+        "most",
+        "my",
+        "no",
+        "not",
+        "now",
+        "of",
+        "on",
+        "only",
+        "or",
+        "other",
+        "our",
+        "out",
+        "over",
+        "please",
+        "she",
+        "should",
+        "so",
+        "some",
+        "such",
+        "tell",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "too",
+        "under",
+        "up",
+        "us",
+        "very",
+        "want",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+    }
+)
+
+# Canonicalize close morphological & domain-synonym variants for deterministic semantic embeddings
+SYNONYM_MAP: dict[str, str] = {
+    "ship": "shipping",
+    "ships": "shipping",
+    "shipped": "shipping",
+    "shipment": "shipping",
+    "deliver": "delivery",
+    "delivered": "delivery",
+    "deliveries": "delivery",
+    "delivering": "delivery",
+    "returns": "return",
+    "returned": "return",
+    "returning": "return",
+    "returnable": "return",
+    "refunds": "refund",
+    "refunded": "refund",
+    "refunding": "refund",
+    "reimburse": "refund",
+    "reimbursement": "refund",
+    "warranties": "warranty",
+    "guarantee": "warranty",
+    "defects": "defect",
+    "defective": "defect",
+    "faulty": "defect",
+    "broken": "defect",
+    "malfunction": "defect",
+    "damaged": "damage",
+    "damages": "damage",
+    "cracked": "damage",
+    "spills": "spill",
+    "liquid": "spill",
+    "payments": "payment",
+    "pay": "payment",
+    "paying": "payment",
+    "paid": "payment",
+    "billing": "bill",
+    "charged": "charge",
+    "charges": "charge",
+    "invoices": "invoice",
+    "receipts": "receipt",
+    "passwords": "password",
+    "passcode": "password",
+    "signin": "login",
+    "logins": "login",
+    "lockout": "lock",
+    "locked": "lock",
+    "locks": "lock",
+    "mfa": "2fa",
+    "totp": "2fa",
+    "authenticator": "2fa",
+    "cancellations": "cancel",
+    "cancelled": "cancel",
+    "canceled": "cancel",
+    "canceling": "cancel",
+    "cancelling": "cancel",
+    "exchanges": "exchange",
+    "exchanged": "exchange",
+    "tracking": "track",
+    "tracked": "track",
+    "delayed": "delay",
+    "delays": "delay",
+    "international": "international",
+    "overseas": "international",
+    "abroad": "international",
+    "duties": "customs",
+    "tariff": "customs",
+    "tariffs": "customs",
+    "expedited": "express",
+    "overnight": "overnight",
+    "priority": "overnight",
+    "packages": "package",
+    "parcel": "package",
+    "parcels": "package",
+    "missing": "lost",
+    "reroute": "rerouting",
+    "rerouting": "rerouting",
+    "intercept": "rerouting",
+    "restock": "restocking",
+    "refurb": "refurbished",
+    "pixels": "pixel",
+    "monitors": "monitor",
+    "batteries": "battery",
+    "claims": "claim",
+    "replacements": "replacement",
+    "replace": "replacement",
+    "delete": "deletion",
+    "deleting": "deletion",
+    "erasure": "deletion",
+    "orders": "order",
+    "ordered": "order",
+    "fees": "fee",
+    "costs": "cost",
+    "days": "day",
+    "months": "month",
+    "hours": "hour",
+    "minutes": "minute",
+    "cards": "card",
+    "crypto": "cryptocurrency",
+    "bitcoin": "cryptocurrency",
+    "unauthorized": "unauthorized",
+    "fraudulent": "unauthorized",
+    "disputes": "dispute",
+}
+
+
+def tokenize(text: str) -> list[str]:
+    raw_tokens = re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", text.lower())
+    result: list[str] = []
+    for tok in raw_tokens:
+        tok = tok.replace("'", "")
+        if not tok or tok in STOPWORDS:
+            continue
+        mapped = SYNONYM_MAP.get(tok)
+        if mapped:
+            result.append(mapped)
+            continue
+        # Light suffix normalization for plurals
+        if len(tok) > 4 and tok.endswith("ies"):
+            base = tok[:-3] + "y"
+            result.append(SYNONYM_MAP.get(base, base))
+        elif len(tok) > 4 and tok.endswith("s") and not tok.endswith("ss"):
+            base = tok[:-1]
+            result.append(SYNONYM_MAP.get(base, base))
+        else:
+            result.append(tok)
+    return result
+
+
+def _hash_feature(feature: str, dim: int = EMBEDDING_DIM) -> tuple[int, float]:
+    digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest()
+    val = struct.unpack("<Q", digest)[0]
+    index = val % dim
+    sign = 1.0 if ((val >> 16) & 1) == 0 else -1.0
+    return index, sign
+
+
+def deterministic_embed(text: str, dim: int = EMBEDDING_DIM) -> list[float]:
+    """Deterministic unit-normalized dense vector via signed feature hashing."""
+    vec = [0.0] * dim
+    tokens = tokenize(text)
+    if not tokens:
+        return vec
+
+    # Sublinear term frequency weighting for unigrams
+    tf: dict[str, int] = {}
+    for tok in tokens:
+        tf[tok] = tf.get(tok, 0) + 1
+
+    for tok, count in tf.items():
+        weight = 2.2 * (1.0 + math.log(count))
+        idx, sign = _hash_feature(f"u:{tok}", dim)
+        vec[idx] += sign * weight
+        # Character 4-grams for partial morphological similarity
+        if len(tok) >= 5:
+            padded = f"<{tok}>"
+            for i in range(len(padded) - 3):
+                ngram = padded[i : i + 4]
+                n_idx, n_sign = _hash_feature(f"c:{ngram}", dim)
+                vec[n_idx] += n_sign * 0.32
+
+    # Bigrams capture multi-word policy phrases (e.g., "free shipping", "return window")
+    for i in range(len(tokens) - 1):
+        bigram = f"b:{tokens[i]}_{tokens[i + 1]}"
+        idx, sign = _hash_feature(bigram, dim)
+        vec[idx] += sign * 1.45
+
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm > 0:
+        vec = [round(v / norm, 6) for v in vec]
+    return vec
+
+
+def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return max(0.0, min(1.0, dot / (norm_a * norm_b)))
+
+
+class LLMService:
+    """Multi-mode LLM & Embedding provider supporting mock, openai, and gemini."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    @property
+    def provider(self) -> str:
+        return self.settings.llm_provider
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        if self.provider == "mock":
+            return [deterministic_embed(t) for t in texts]
+        if self.provider == "openai":
+            return self._embed_openai(texts)
+        if self.provider == "gemini":
+            return self._embed_gemini(texts)
+        return [deterministic_embed(t) for t in texts]
+
+    def embed_text(self, text: str) -> list[float]:
+        return self.embed_texts([text])[0]
+
+    def _embed_openai(self, texts: list[str]) -> list[list[float]]:
+        if not self.settings.openai_api_key:
+            raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.post(
+                "https://api.openai.com/v1/embeddings",
+                headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
+                json={
+                    "model": self.settings.openai_embedding_model,
+                    "input": texts,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()["data"]
+            data.sort(key=lambda item: item["index"])
+            return [item["embedding"] for item in data]
+
+    def _embed_gemini(self, texts: list[str]) -> list[list[float]]:
+        if not self.settings.gemini_api_key:
+            raise RuntimeError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
+        model = self.settings.gemini_embedding_model
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:embedContent?key={self.settings.gemini_api_key}"
+        )
+        embeddings: list[list[float]] = []
+        with httpx.Client(timeout=20.0) as client:
+            for text in texts:
+                resp = client.post(
+                    url,
+                    json={"content": {"parts": [{"text": text}]}},
+                )
+                resp.raise_for_status()
+                embeddings.append(resp.json()["embedding"]["values"])
+        return embeddings
+
+    def generate_rag_answer(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        if not chunks:
+            return (
+                "I could not find sufficient evidence in the indexed knowledge base "
+                "to answer this question accurately."
+            )
+        if self.provider == "openai":
+            return self._generate_openai_rag(query, chunks)
+        if self.provider == "gemini":
+            return self._generate_gemini_rag(query, chunks)
+        return self._generate_mock_rag(query, chunks)
+
+    def _generate_mock_rag(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        query_tokens = set(tokenize(query))
+        scored_sentences: list[tuple[float, str, str]] = []
+
+        for chunk in chunks[:3]:
+            cite_tag = f"[{chunk.filename} #{chunk.chunk_index}]"
+            lines = [line.strip() for line in chunk.content.splitlines() if line.strip()]
+            for line in lines:
+                # Skip bare markdown headings
+                if line.startswith("#"):
+                    continue
+                clean_line = re.sub(r"^[-*•]\s*", "", line)
+                clean_line = re.sub(r"\*\*(.+?)\*\*", r"\1", clean_line)
+                # Split into sentences while keeping decimals/abbreviations intact
+                sentences = re.split(r"(?<=[.!?])\s+", clean_line)
+                for sent in sentences:
+                    sent = sent.strip()
+                    if len(sent) < 20:
+                        continue
+                    sent_tokens = set(tokenize(sent))
+                    overlap = len(query_tokens & sent_tokens)
+                    overlap_ratio = overlap / max(len(query_tokens), 1)
+                    score = (overlap_ratio * 2.0) + chunk.score
+                    scored_sentences.append((score, sent, cite_tag))
+
+        if not scored_sentences:
+            top = chunks[0]
+            return (
+                f"Based on the knowledge base: {top.excerpt} "
+                f"[{top.filename} #{top.chunk_index}]"
+            )
+
+        scored_sentences.sort(key=lambda item: item[0], reverse=True)
+        selected: list[str] = []
+        seen_text: set[str] = set()
+        for _, sent, cite_tag in scored_sentences:
+            norm = sent.lower()
+            if norm in seen_text:
+                continue
+            seen_text.add(norm)
+            selected.append(f"{sent} {cite_tag}")
+            if len(selected) >= 3:
+                break
+
+        return "Based on our support documentation:\n\n" + "\n".join(
+            f"- {item}" for item in selected
+        )
+
+    def _generate_openai_rag(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        if not self.settings.openai_api_key:
+            raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        context = "\n\n".join(
+            f"[{c.filename} #{c.chunk_index}]:\n{c.content}" for c in chunks
+        )
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
+                json={
+                    "model": self.settings.openai_model,
+                    "temperature": 0.1,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are a precise customer support assistant. Answer ONLY using "
+                                "the provided sources and include inline citations like [filename #chunk_index]. "
+                                "Never invent policies or numbers."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Question: {query}\n\nSources:\n{context}",
+                        },
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"].strip()
+
+    def _generate_gemini_rag(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        if not self.settings.gemini_api_key:
+            raise RuntimeError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
+        context = "\n\n".join(
+            f"[{c.filename} #{c.chunk_index}]:\n{c.content}" for c in chunks
+        )
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.settings.gemini_model}:generateContent?key={self.settings.gemini_api_key}"
+        )
+        prompt = (
+            "You are a precise customer support assistant. Answer ONLY using the provided "
+            "sources and include inline citations like [filename #chunk_index]. Never invent facts.\n\n"
+            f"Question: {query}\n\nSources:\n{context}"
+        )
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(
+                url,
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+            )
+            resp.raise_for_status()
+            return resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()

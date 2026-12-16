@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class DocumentInfo(BaseModel):
+    id: str
+    filename: str
+    content_type: str
+    file_size: int
+    chunk_count: int
+    created_at: str
+
+
+class DocumentUploadResponse(BaseModel):
+    document: DocumentInfo
+    message: str
+
+
+class DocumentListResponse(BaseModel):
+    documents: list[DocumentInfo]
+    total_documents: int
+    total_chunks: int
+
+
+class Citation(BaseModel):
+    doc_id: str
+    filename: str
+    chunk_index: int
+    char_start: int
+    char_end: int
+    score: float
+    excerpt: str
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=1000)
+    top_k: int = Field(default=3, ge=1, le=10)
+
+
+class SearchChunkResult(BaseModel):
+    doc_id: str
+    filename: str
+    chunk_index: int
+    char_start: int
+    char_end: int
+    score: float
+    content: str
+    excerpt: str
+
+
+class SearchResponse(BaseModel):
+    query: str
+    top_k: int
+    threshold: float
+    insufficient_evidence: bool
+    results: list[SearchChunkResult]
+
+
+class RagQueryRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    top_k: int = Field(default=3, ge=1, le=10)
+
+
+class RagQueryResponse(BaseModel):
+    query: str
+    answer: str
+    insufficient_evidence: bool
+    citations: list[Citation]
+    top_score: float
+    threshold: float
