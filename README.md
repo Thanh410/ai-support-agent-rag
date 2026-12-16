@@ -2,7 +2,7 @@
 
 Production-ready full-stack portfolio project combining **Project 1 (AI Document Assistant - RAG)** and **Project 2 (AI Customer Support Agent)** into a single cohesive platform built with **Python 3.11 + FastAPI**, **SQLite**, **Next.js App Router + TypeScript + Tailwind CSS**, and **Docker Compose**.
 
-> **Tóm tắt tiếng Việt:** Hệ thống trợ lý CSKH thông minh kết hợp kho tri thức **RAG** (upload `.md`/`.txt`/`.pdf`, tách đoạn có overlap, tạo vector embedding, tìm kiếm ngữ nghĩa, trích dẫn nguồn kiểm chứng được và từ chối khi thiếu bằng chứng) cùng **AI Customer Support Agent** (gọi tool theo schema Pydantic để tra cứu đơn hàng, xử lý timeout/lỗi an toàn, lưu lịch sử hội thoại cô lập theo session, tự động chuyển nhân viên **Human Handoff** kèm ticket/lý do/tóm tắt và ghi log có cấu trúc theo `request_id`/`session_id`). Mặc định chạy hoàn toàn offline ở chế độ `LLM_PROVIDER=mock` (không cần API key), hỗ trợ chuyển đổi sang `openai` hoặc `gemini`.
+> **Tóm tắt tiếng Việt:** Hệ thống trợ lý CSKH thông minh kết hợp kho tri thức **RAG** (upload `.md`/`.txt`/`.pdf`, tách đoạn có overlap, tạo vector embedding, tìm kiếm ngữ nghĩa, trích dẫn nguồn kiểm chứng được và từ chối khi thiếu bằng chứng) cùng **AI Customer Support Agent** (gọi tool theo schema Pydantic để tra cứu đơn hàng, xử lý timeout/lỗi an toàn, lưu lịch sử hội thoại cô lập theo session, tự động chuyển nhân viên **Human Handoff** kèm ticket/lý do/tóm tắt và ghi log có cấu trúc theo `request_id`/`session_id`). Mặc định chạy hoàn toàn offline ở chế độ `LLM_PROVIDER=mock` (không cần API key), hỗ trợ chuyển đổi sang Local AI (`ollama`) hoặc cloud (`openai`, `gemini`).
 
 ---
 
@@ -11,8 +11,9 @@ Production-ready full-stack portfolio project combining **Project 1 (AI Document
 ### 1. AI Document Assistant (RAG Knowledge Base)
 - **Document Ingestion (`POST /api/documents/upload`)**: Supports `.md`, `.txt`, and `.pdf` (via `pypdf`), with strict HTTP 400 validation for empty files, unsupported extensions, binary garbage, and corrupt/blank PDFs, plus streaming 64 KB chunk-bounded reads and early `Content-Length` checks returning **HTTP 413 Payload Too Large** above `MAX_UPLOAD_BYTES` (default `10 MB`).
 - **Overlapping Chunking & Vector Indexing**: Splits documents into overlapping chunks tracking exact `doc_id`, `filename`, `chunk_index`, `char_start`, and `char_end`.
-- **Multi-mode Embeddings (`LLM_PROVIDER=mock|openai|gemini`)**:
+- **Multi-mode Embeddings & Chat (`LLM_PROVIDER=mock|ollama|openai|gemini`)**:
   - `mock` (default): Deterministic 512-dim normalized dense vectors (signed feature hashing of canonicalized unigrams, bigrams, and character 4-grams) + cosine similarity — 100% reproducible offline without API keys.
+  - `ollama` (Local AI): Runs 100% locally via Ollama (`POST /api/chat` with `llama3.2` + `POST /api/embeddings` with `nomic-embed-text`), with strict HTTP timeouts and sanitized error handling so internal endpoints never leak to clients.
   - `openai` / `gemini`: Switches seamlessly to OpenAI or Google Gemini embeddings and chat completion APIs via `.env`.
 - **Verifiable Citations & Grounded Refusal**: Every answer cites `[filename #chunk_index]` with similarity score and exact excerpt. Queries below `RAG_SIMILARITY_THRESHOLD` return `insufficient_evidence: true` without hallucinating.
 - **Reproducible RAG Evaluation (`backend/eval/`)**: 15-case benchmark measuring **Recall@3**, **Citation Accuracy** (verified strictly against cited chunks without counting answer text), and **Out-of-scope Refusal Rate** with automated regression gates (`>= 90%` each, non-zero exit on failure), exposed both as Markdown/JSON reports and live in the UI via `GET /api/eval/report`.
@@ -49,7 +50,7 @@ flowchart TB
         Agent["SupportAgentService<br/>Intent Routing, Context Resolution, Handoff Policy"]
         Tools["ToolExecutor (Pydantic Schemas)<br/>lookup_order | search_knowledge_base | escalate_to_human"]
         RAG["RAGService<br/>Validation, Overlapping Chunker, Cosine Search, Citations"]
-        LLM["LLMService<br/>LLM_PROVIDER = mock | openai | gemini"]
+        LLM["LLMService<br/>LLM_PROVIDER = mock | ollama | openai | gemini"]
         Sess["SessionService<br/>Sessions, Messages, Handoff Tickets, Request Logs"]
     end
 
@@ -148,6 +149,25 @@ npm install
 npm run dev
 ```
 
+### Option 3: Local AI with Ollama (`LLM_PROVIDER=ollama`)
+
+Run completely private, zero-cost local inference and embeddings with [Ollama](https://ollama.com):
+
+```bash
+# 1. Pull the default chat & embedding models
+ollama pull llama3.2
+ollama pull nomic-embed-text
+
+# 2. Configure .env
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.2
+OLLAMA_EMBEDDING_MODEL=nomic-embed-text
+OLLAMA_TIMEOUT_SECONDS=15.0
+```
+
+Then start the backend & frontend normally. Note: when switching embedding providers on an existing SQLite database, clear `backend/data/support_agent.db` so documents are re-indexed with matching vector dimensions.
+
 ---
 
 ## Testing & RAG Evaluation
@@ -203,9 +223,13 @@ See `.env.example` for all supported variables:
 | `AUTH_SIGNING_SECRET` | `dev-demo-hmac-signing-secret-change-me` | Server-side HMAC-SHA256 secret used to sign and verify `Authorization: Bearer <token>` principal tokens issued by `POST /api/auth/session` |
 | `AUTH_TOKEN_TTL_SECONDS` | `86400` | Lifetime in seconds (default 24h) for server-issued principal session tokens |
 | `MAX_UPLOAD_BYTES` | `10485760` | Maximum upload payload size in bytes (10 MB default; enforced via early `Content-Length` + 64 KB streaming chunks, HTTP 413 on overflow) |
-| `LLM_PROVIDER` | `mock` | `mock` (offline deterministic), `openai`, or `gemini` |
+| `LLM_PROVIDER` | `mock` | `mock` (offline deterministic), `ollama` (local AI), `openai`, or `gemini` |
 | `OPENAI_API_KEY` | `""` | Required only when `LLM_PROVIDER=openai` |
 | `GEMINI_API_KEY` | `""` | Required only when `LLM_PROVIDER=gemini` |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama server base URL (used when `LLM_PROVIDER=ollama`) |
+| `OLLAMA_MODEL` | `llama3.2` | Ollama chat model for grounded RAG synthesis |
+| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | Ollama embedding model for vector indexing & search |
+| `OLLAMA_TIMEOUT_SECONDS` | `15.0` | HTTP timeout budget in seconds for Ollama API requests |
 | `DATABASE_PATH` | `./data/support_agent.db` | SQLite database file path |
 | `RAG_SIMILARITY_THRESHOLD` | `0.22` | Minimum top cosine similarity score before returning `insufficient_evidence` |
 | `TOOL_TIMEOUT_SECONDS` | `3.0` | Timeout budget for `lookup_order` tool execution |

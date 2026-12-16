@@ -1,17 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { ArchitectureModal } from "@/components/ArchitectureModal";
 import { HeaderBar, type ActiveTab } from "@/components/HeaderBar";
 import { KnowledgeBaseTab } from "@/components/KnowledgeBaseTab";
 import { LogsAndEvalTab } from "@/components/LogsAndEvalTab";
 import { SupportChatTab } from "@/components/SupportChatTab";
 import { api } from "@/lib/api";
-import type { HealthStatus } from "@/types/api";
+import { LocaleProvider } from "@/lib/i18n";
+import type { EvalReportResponse, HealthStatus } from "@/types/api";
 
-export default function HomePage() {
+function DashboardShell() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("chat");
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [evalReport, setEvalReport] = useState<EvalReportResponse | null>(null);
+  const [architectureOpen, setArchitectureOpen] = useState(false);
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -20,25 +24,72 @@ export default function HomePage() {
       setHealthError(null);
     } catch (err) {
       setHealth(null);
-      setHealthError(err instanceof Error ? err.message : "Health check failed");
+      setHealthError(
+        err instanceof Error ? err.message : "Health check failed"
+      );
+    }
+  }, []);
+
+  const refreshEvalSummary = useCallback(async () => {
+    try {
+      const report = await api.getEvalReport();
+      setEvalReport(report);
+    } catch {
+      // Keep default/previous eval indicator if report is unavailable.
     }
   }, []);
 
   useEffect(() => {
-    void refreshHealth();
-  }, [refreshHealth]);
+    let cancelled = false;
+
+    const loadInitial = async () => {
+      try {
+        const data = await api.getHealth();
+        if (!cancelled) {
+          setHealth(data);
+          setHealthError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setHealth(null);
+          setHealthError(
+            err instanceof Error ? err.message : "Health check failed"
+          );
+        }
+      }
+
+      try {
+        const report = await api.getEvalReport();
+        if (!cancelled) {
+          setEvalReport(report);
+        }
+      } catch {
+        // Keep default eval indicator when report is unavailable.
+      }
+    };
+
+    void loadInitial();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
-    <div className="min-h-screen bg-[#F7F9FC]">
+    <div className="blueprint-canvas min-h-screen text-[#0F172A]">
       <HeaderBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
         health={health}
         healthError={healthError}
-        onRefreshHealth={() => void refreshHealth()}
+        evalReport={evalReport}
+        onRefreshHealth={() => {
+          void refreshHealth();
+          void refreshEvalSummary();
+        }}
+        onOpenArchitecture={() => setArchitectureOpen(true)}
       />
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
         {activeTab === "chat" && (
           <SupportChatTab onDataChanged={() => void refreshHealth()} />
         )}
@@ -47,6 +98,19 @@ export default function HomePage() {
         )}
         {activeTab === "logs" && <LogsAndEvalTab />}
       </main>
+
+      <ArchitectureModal
+        open={architectureOpen}
+        onClose={() => setArchitectureOpen(false)}
+      />
     </div>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <LocaleProvider>
+      <DashboardShell />
+    </LocaleProvider>
   );
 }

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from fastapi import (
     APIRouter,
     Depends,
@@ -43,7 +44,7 @@ from app.schemas.sessions import (
 )
 from app.services.agent import SupportAgentService
 from app.services.auth import AuthPrincipal, AuthService, AuthTokenError
-from app.services.llm import LLMService
+from app.services.llm import LLMProviderError, LLMService
 from app.services.rag import (
     DocumentTooLargeError,
     DocumentValidationError,
@@ -82,6 +83,7 @@ def build_services(
     *,
     auto_seed: bool = True,
     order_lookup_override: OrderLookupHook | None = None,
+    llm_http_transport: httpx.BaseTransport | None = None,
 ) -> ServiceContainer:
     cfg = settings or get_settings()
     cfg.validate_security_settings()
@@ -90,7 +92,7 @@ def build_services(
         token_ttl_seconds=cfg.auth_token_ttl_seconds,
     )
     db = Database(cfg.resolved_db_path())
-    llm = LLMService(cfg)
+    llm = LLMService(cfg, http_transport=llm_http_transport)
     rag = RAGService(db=db, llm=llm, settings=cfg)
     sessions = SessionService(db=db)
     tools = ToolExecutor(
@@ -128,10 +130,14 @@ def create_app(
     *,
     auto_seed: bool = True,
     order_lookup_override: OrderLookupHook | None = None,
+    llm_http_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     container = build_services(
-        cfg, auto_seed=auto_seed, order_lookup_override=order_lookup_override
+        cfg,
+        auto_seed=auto_seed,
+        order_lookup_override=order_lookup_override,
+        llm_http_transport=llm_http_transport,
     )
 
     @asynccontextmanager
@@ -144,6 +150,16 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.container = container
+
+    @app.exception_handler(LLMProviderError)
+    async def handle_llm_provider_error(_request: Request, exc: LLMProviderError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": exc.public_message,
+                "error_code": exc.error_code,
+            },
+        )
 
     @app.middleware("http")
     async def enforce_upload_size_limit(request: Request, call_next):

@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "NovaTech AI Support Agent & RAG Knowledge Base",
+  title: "NovaTech AI Support Agent · Live Demo",
   description:
-    "Production-ready AI Customer Support Agent with RAG Knowledge Base, verifiable citations, tool calling, multi-turn sessions, human handoff, and RAG evaluation.",
+    "Recruiter-ready live demo of NovaTech AI Customer Support Agent & RAG Knowledge Base with HMAC-SHA256 auth, verifiable citations, tool calling, guardrails, human handoff, and Ollama local AI support.",
 };
 
 export default function RootLayout({

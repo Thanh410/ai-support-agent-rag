@@ -1,17 +1,35 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import math
 import re
 import struct
-from typing import Sequence
+from typing import Any, Sequence
 
 import httpx
 
 from app.config import Settings
 from app.schemas.documents import SearchChunkResult
 
+logger = logging.getLogger("support_agent.llm")
+
 EMBEDDING_DIM = 512
+
+
+class LLMProviderError(RuntimeError):
+    """Sanitized LLM/embedding provider error safe to surface to API callers."""
+
+    def __init__(
+        self,
+        public_message: str,
+        *,
+        error_code: str = "LLM_PROVIDER_ERROR",
+    ) -> None:
+        super().__init__(public_message)
+        self.public_message = public_message
+        self.error_code = error_code
 
 STOPWORDS: frozenset[str] = frozenset(
     {
@@ -303,14 +321,35 @@ def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 class LLMService:
-    """Multi-mode LLM & Embedding provider supporting mock, openai, and gemini."""
+    """Multi-mode LLM & Embedding provider supporting mock, openai, gemini, and ollama."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        http_transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self.settings = settings
+        self._http_transport = http_transport
 
     @property
     def provider(self) -> str:
         return self.settings.llm_provider
+
+    def _build_http_client(self, timeout_seconds: float) -> httpx.Client:
+        kwargs: dict[str, Any] = {"timeout": httpx.Timeout(timeout_seconds)}
+        if self._http_transport is not None:
+            kwargs["transport"] = self._http_transport
+        return httpx.Client(**kwargs)
+
+    def _ollama_base_url(self) -> str:
+        base_url = self.settings.ollama_base_url.strip().rstrip("/")
+        if not base_url:
+            raise LLMProviderError(
+                "Local AI provider configuration is invalid.",
+                error_code="LLM_CONFIG_ERROR",
+            )
+        return base_url
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -321,6 +360,8 @@ class LLMService:
             return self._embed_openai(texts)
         if self.provider == "gemini":
             return self._embed_gemini(texts)
+        if self.provider == "ollama":
+            return self._embed_ollama(texts)
         return [deterministic_embed(t) for t in texts]
 
     def embed_text(self, text: str) -> list[float]:
@@ -362,6 +403,107 @@ class LLMService:
                 embeddings.append(resp.json()["embedding"]["values"])
         return embeddings
 
+    def _embed_ollama(self, texts: list[str]) -> list[list[float]]:
+        base_url = self._ollama_base_url()
+        endpoint = f"{base_url}/api/embeddings"
+        model = self.settings.ollama_embedding_model
+        timeout = self.settings.ollama_timeout_seconds
+        embeddings: list[list[float]] = []
+
+        try:
+            with self._build_http_client(timeout) as client:
+                for text in texts:
+                    resp = client.post(
+                        endpoint,
+                        json={"model": model, "prompt": text},
+                    )
+                    resp.raise_for_status()
+                    payload = resp.json()
+                    vector = (
+                        payload.get("embedding") if isinstance(payload, dict) else None
+                    )
+                    if (
+                        not isinstance(vector, list)
+                        or not vector
+                        or not all(
+                            isinstance(v, (int, float)) and not isinstance(v, bool)
+                            for v in vector
+                        )
+                    ):
+                        raise ValueError("Ollama embeddings response missing valid vector")
+                    embeddings.append([float(v) for v in vector])
+        except httpx.TimeoutException as exc:
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "ollama_embedding_timeout",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "timeout_seconds": timeout,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI embedding service timed out. Please try again shortly.",
+                error_code="LLM_TIMEOUT",
+            ) from None
+        except httpx.HTTPStatusError as exc:
+            body_preview = exc.response.text[:300] if exc.response is not None else ""
+            status_code = exc.response.status_code if exc.response is not None else None
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "ollama_embedding_http_error",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "status_code": status_code,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                        "response_preview": body_preview,
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI embedding service returned an upstream error. Please try again later.",
+                error_code="LLM_UPSTREAM_ERROR",
+            ) from None
+        except httpx.RequestError as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "ollama_embedding_request_error",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI embedding service is temporarily unreachable. Please try again later.",
+                error_code="LLM_UNAVAILABLE",
+            ) from None
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "ollama_embedding_invalid_response",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI embedding service returned an unexpected response.",
+                error_code="LLM_INVALID_RESPONSE",
+            ) from None
+
+        return embeddings
+
     def generate_rag_answer(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
@@ -374,6 +516,8 @@ class LLMService:
             return self._generate_openai_rag(query, chunks)
         if self.provider == "gemini":
             return self._generate_gemini_rag(query, chunks)
+        if self.provider == "ollama":
+            return self._generate_ollama_rag(query, chunks)
         return self._generate_mock_rag(query, chunks)
 
     def _generate_mock_rag(
@@ -484,3 +628,121 @@ class LLMService:
             )
             resp.raise_for_status()
             return resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+    def _generate_ollama_rag(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        base_url = self._ollama_base_url()
+        endpoint = f"{base_url}/api/chat"
+        model = self.settings.ollama_model
+        timeout = self.settings.ollama_timeout_seconds
+        context = "\n\n".join(
+            f"[{c.filename} #{c.chunk_index}]:\n{c.content}" for c in chunks
+        )
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a precise customer support assistant. Answer ONLY using "
+                    "the provided sources and include inline citations like [filename #chunk_index]. "
+                    "Never invent policies or numbers."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Question: {query}\n\nSources:\n{context}",
+            },
+        ]
+
+        try:
+            with self._build_http_client(timeout) as client:
+                resp = client.post(
+                    endpoint,
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "stream": False,
+                    },
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                message_obj = (
+                    payload.get("message") if isinstance(payload, dict) else None
+                )
+                content = (
+                    message_obj.get("content")
+                    if isinstance(message_obj, dict)
+                    else None
+                )
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("Ollama chat response missing non-empty message.content")
+                return content.strip()
+        except httpx.TimeoutException as exc:
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "ollama_chat_timeout",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "timeout_seconds": timeout,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI chat service timed out. Please try again shortly.",
+                error_code="LLM_TIMEOUT",
+            ) from None
+        except httpx.HTTPStatusError as exc:
+            body_preview = exc.response.text[:300] if exc.response is not None else ""
+            status_code = exc.response.status_code if exc.response is not None else None
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "ollama_chat_http_error",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "status_code": status_code,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                        "response_preview": body_preview,
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI chat service returned an upstream error. Please try again later.",
+                error_code="LLM_UPSTREAM_ERROR",
+            ) from None
+        except httpx.RequestError as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "ollama_chat_request_error",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI chat service is temporarily unreachable. Please try again later.",
+                error_code="LLM_UNAVAILABLE",
+            ) from None
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "ollama_chat_invalid_response",
+                        "provider": "ollama",
+                        "endpoint": endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "Local AI chat service returned an unexpected response.",
+                error_code="LLM_INVALID_RESPONSE",
+            ) from None

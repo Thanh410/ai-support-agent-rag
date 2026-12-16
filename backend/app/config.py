@@ -29,7 +29,7 @@ class Settings(BaseSettings):
         default=DEFAULT_MAX_UPLOAD_BYTES, ge=1, alias="MAX_UPLOAD_BYTES"
     )
 
-    llm_provider: Literal["mock", "gemini", "openai"] = Field(
+    llm_provider: Literal["mock", "gemini", "openai", "ollama"] = Field(
         default="mock", alias="LLM_PROVIDER"
     )
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
@@ -42,6 +42,17 @@ class Settings(BaseSettings):
     gemini_model: str = Field(default="gemini-2.0-flash", alias="GEMINI_MODEL")
     gemini_embedding_model: str = Field(
         default="text-embedding-004", alias="GEMINI_EMBEDDING_MODEL"
+    )
+
+    ollama_base_url: str = Field(
+        default="http://localhost:11434", alias="OLLAMA_BASE_URL"
+    )
+    ollama_model: str = Field(default="llama3.2", alias="OLLAMA_MODEL")
+    ollama_embedding_model: str = Field(
+        default="nomic-embed-text", alias="OLLAMA_EMBEDDING_MODEL"
+    )
+    ollama_timeout_seconds: float = Field(
+        default=15.0, gt=0, alias="OLLAMA_TIMEOUT_SECONDS"
     )
 
     database_path: str = Field(

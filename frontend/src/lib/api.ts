@@ -196,6 +196,20 @@ async function requestJson<T>(
 export const api = {
   baseUrl: API_BASE,
 
+  getCurrentPrincipalId: (): string | null => {
+    const stored = loadStoredSession();
+    return isSessionValid(stored) ? stored.principal_id : null;
+  },
+
+  ensureAuthPrincipal: async (): Promise<string> => {
+    const stored = loadStoredSession();
+    if (isSessionValid(stored)) {
+      return stored.principal_id;
+    }
+    const fresh = await fetchAuthSession();
+    return fresh.principal_id;
+  },
+
   getHealth: () =>
     requestJson<HealthStatus>("/health", undefined, { authenticated: false }),
 
