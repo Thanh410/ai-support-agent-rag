@@ -1,6 +1,6 @@
 # RAG Evaluation Report
 
-- **Generated at:** `2026-12-16T15:26:41.459868+00:00`
+- **Generated at:** `2026-12-16T15:39:33.814179+00:00`
 - **LLM / Embedding Provider:** `mock`
 - **Similarity Threshold:** `0.22`
 - **Top-K:** `3`

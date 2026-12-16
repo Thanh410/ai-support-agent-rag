@@ -18,9 +18,10 @@ Production-ready full-stack portfolio project combining **Project 1 (AI Document
 - **Reproducible RAG Evaluation (`backend/eval/`)**: 15-case benchmark measuring **Recall@3**, **Citation Accuracy** (verified strictly against cited chunks without counting answer text), and **Out-of-scope Refusal Rate** with automated regression gates (`>= 90%` each, non-zero exit on failure), exposed both as Markdown/JSON reports and live in the UI via `GET /api/eval/report`.
 
 ### 2. AI Customer Support Agent
-- **API Key Auth & Client Session Isolation**:
-  - All `/api/*` endpoints require `X-API-Key` matching `APP_API_KEY` (`GET /health` remains public for Docker healthchecks). `DEMO_MODE=true` provides a fixed local demo key, while `DEMO_MODE=false` refuses startup if `APP_API_KEY` is missing.
-  - Session & log endpoints (`/api/chat`, `/api/sessions`, `/api/sessions/{session_id}`, `/api/sessions/{session_id}/logs`, `/api/logs`) isolate ownership per `X-Client-Id` (persisted as `owner_id` in SQLite; cross-client reads or writes return HTTP 403).
+- **Server-Issued HMAC-SHA256 Signed Bearer Token & Principal Isolation**:
+  - Clients obtain a signed principal token from public `POST /api/auth/session` (returning `{ token, principal_id, expires_at }`, signed with HMAC-SHA256 using `AUTH_SIGNING_SECRET` and verified via constant-time `hmac.compare_digest` + `exp` check). `GET /health` and `POST /api/auth/session` remain public; all protected `/api/*` endpoints require `Authorization: Bearer <token>` and return **HTTP 401** on missing, malformed, tampered, or expired tokens.
+  - `DEMO_MODE=true` provides a local demo signing secret, while `DEMO_MODE=false` fails closed at startup if `AUTH_SIGNING_SECRET` is missing, shorter than 32 characters, or set to the default demo secret.
+  - Session & log endpoints (`/api/chat`, `/api/sessions`, `/api/sessions/{session_id}`, `/api/sessions/{session_id}/logs`, `/api/logs`) derive `owner_id` strictly from the verified token `sub` claim (ignoring any client-supplied headers such as `X-Client-Id`); cross-principal reads or writes return HTTP 403.
 - **Pydantic-Schema Tool Calling & Safe Error Sanitization**:
   - `lookup_order(order_id)` — queries parameterized SQLite orders (`ORD-1001`..`ORD-1005`), handles `ORDER_NOT_FOUND`, and isolates `TOOL_TIMEOUT` / `TOOL_ERROR` (with both deterministic demo IDs `ORD-TIMEOUT`, `ORD-ERROR` and injectable hooks for unit tests).
   - `search_knowledge_base(query, top_k)` — grounded policy Q&A with verifiable citations.
@@ -44,7 +45,7 @@ flowchart TB
     end
 
     subgraph Backend["Backend (FastAPI :8000)"]
-        API["FastAPI REST Layer<br/>/health, /api/chat, /api/documents/*, /api/sessions/*, /api/logs, /api/eval/report"]
+        API["FastAPI REST Layer<br/>/health, /api/auth/session, /api/chat, /api/documents/*, /api/sessions/*, /api/logs, /api/eval/report"]
         Agent["SupportAgentService<br/>Intent Routing, Context Resolution, Handoff Policy"]
         Tools["ToolExecutor (Pydantic Schemas)<br/>lookup_order | search_knowledge_base | escalate_to_human"]
         RAG["RAGService<br/>Validation, Overlapping Chunker, Cosine Search, Citations"]
@@ -198,8 +199,9 @@ See `.env.example` for all supported variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DEMO_MODE` | `true` | Uses fixed local demo key when `true`; refuses startup if `false` and `APP_API_KEY` is missing |
-| `APP_API_KEY` | `demo-support-agent-key-2026` | Required `X-API-Key` header value for all `/api/*` endpoints (`GET /health` is public) |
+| `DEMO_MODE` | `true` | Uses local demo signing secret when `true`; fails closed if `false` and `AUTH_SIGNING_SECRET` is missing, `< 32` chars, or equal to the default demo secret |
+| `AUTH_SIGNING_SECRET` | `dev-demo-hmac-signing-secret-change-me` | Server-side HMAC-SHA256 secret used to sign and verify `Authorization: Bearer <token>` principal tokens issued by `POST /api/auth/session` |
+| `AUTH_TOKEN_TTL_SECONDS` | `86400` | Lifetime in seconds (default 24h) for server-issued principal session tokens |
 | `MAX_UPLOAD_BYTES` | `10485760` | Maximum upload payload size in bytes (10 MB default; enforced via early `Content-Length` + 64 KB streaming chunks, HTTP 413 on overflow) |
 | `LLM_PROVIDER` | `mock` | `mock` (offline deterministic), `openai`, or `gemini` |
 | `OPENAI_API_KEY` | `""` | Required only when `LLM_PROVIDER=openai` |
@@ -207,5 +209,4 @@ See `.env.example` for all supported variables:
 | `DATABASE_PATH` | `./data/support_agent.db` | SQLite database file path |
 | `RAG_SIMILARITY_THRESHOLD` | `0.22` | Minimum top cosine similarity score before returning `insufficient_evidence` |
 | `TOOL_TIMEOUT_SECONDS` | `3.0` | Timeout budget for `lookup_order` tool execution |
-| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Backend base URL used by the Next.js frontend |
-| `NEXT_PUBLIC_API_KEY` | `demo-support-agent-key-2026` | API key sent by the frontend in `X-API-Key` (paired with per-browser UUID `X-Client-Id` in `localStorage`) |
+| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Backend base URL used by the Next.js frontend (auto-acquires and refreshes server-issued Bearer tokens via `POST /api/auth/session`) |

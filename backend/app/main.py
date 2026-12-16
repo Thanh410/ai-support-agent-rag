@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -12,7 +11,6 @@ from fastapi import (
     Depends,
     FastAPI,
     File,
-    Header,
     HTTPException,
     Query,
     Request,
@@ -21,10 +19,11 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.security import APIKeyHeader
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import Settings, get_settings
 from app.db import Database
+from app.schemas.auth import AuthSessionResponse
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.documents import (
     DocumentListResponse,
@@ -43,6 +42,7 @@ from app.schemas.sessions import (
     SessionSummary,
 )
 from app.services.agent import SupportAgentService
+from app.services.auth import AuthPrincipal, AuthService, AuthTokenError
 from app.services.llm import LLMService
 from app.services.rag import (
     DocumentTooLargeError,
@@ -62,18 +62,13 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 
-api_key_header_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
-
-
-def _is_valid_api_key(provided_key: str | None, expected_key: str) -> bool:
-    if not provided_key or not expected_key:
-        return False
-    return hmac.compare_digest(provided_key.strip(), expected_key)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 @dataclass
 class ServiceContainer:
     settings: Settings
+    auth: AuthService
     db: Database
     llm: LLMService
     rag: RAGService
@@ -90,6 +85,10 @@ def build_services(
 ) -> ServiceContainer:
     cfg = settings or get_settings()
     cfg.validate_security_settings()
+    auth = AuthService(
+        signing_secret=cfg.auth_signing_secret,
+        token_ttl_seconds=cfg.auth_token_ttl_seconds,
+    )
     db = Database(cfg.resolved_db_path())
     llm = LLMService(cfg)
     rag = RAGService(db=db, llm=llm, settings=cfg)
@@ -114,6 +113,7 @@ def build_services(
         rag.seed_sample_documents_if_empty()
     return ServiceContainer(
         settings=cfg,
+        auth=auth,
         db=db,
         llm=llm,
         rag=rag,
@@ -148,11 +148,15 @@ def create_app(
     @app.middleware("http")
     async def enforce_upload_size_limit(request: Request, call_next):
         if request.method == "POST" and request.url.path == "/api/documents/upload":
-            expected_key = app.state.container.settings.app_api_key
-            if not _is_valid_api_key(request.headers.get("x-api-key"), expected_key):
+            try:
+                app.state.container.auth.verify_authorization_header(
+                    request.headers.get("authorization")
+                )
+            except AuthTokenError as exc:
                 return JSONResponse(
                     status_code=401,
-                    content={"detail": "Invalid or missing X-API-Key header."},
+                    content={"detail": str(exc)},
+                    headers={"WWW-Authenticate": "Bearer"},
                 )
             raw_cl = request.headers.get("content-length")
             if raw_cl is not None:
@@ -181,26 +185,20 @@ def create_app(
         allow_headers=["*"],
     )
 
-    def verify_api_key(
-        api_key: str | None = Security(api_key_header_scheme),
-    ) -> None:
-        expected_key = app.state.container.settings.app_api_key
-        if not _is_valid_api_key(api_key, expected_key):
+    def get_current_principal(
+        request: Request,
+        _credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+    ) -> AuthPrincipal:
+        try:
+            return app.state.container.auth.verify_authorization_header(
+                request.headers.get("authorization")
+            )
+        except AuthTokenError as exc:
             raise HTTPException(
                 status_code=401,
-                detail="Invalid or missing X-API-Key header.",
-            )
-
-    def get_client_id(
-        x_client_id: str | None = Header(default=None, alias="X-Client-Id"),
-    ) -> str:
-        cleaned = (x_client_id or "").strip()
-        if not cleaned or len(cleaned) > 128:
-            raise HTTPException(
-                status_code=400,
-                detail="Missing or invalid X-Client-Id header.",
-            )
-        return cleaned
+                detail=str(exc),
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
 
     @app.get("/health")
     def health_check() -> dict[str, Any]:
@@ -216,7 +214,13 @@ def create_app(
             "demo_mode": app.state.container.settings.demo_mode,
         }
 
-    api_router = APIRouter(prefix="/api", dependencies=[Depends(verify_api_key)])
+    @app.post("/api/auth/session", response_model=AuthSessionResponse)
+    def issue_auth_session() -> AuthSessionResponse:
+        return app.state.container.auth.issue_session()
+
+    api_router = APIRouter(
+        prefix="/api", dependencies=[Depends(get_current_principal)]
+    )
 
     @api_router.get("/tools")
     def list_tools() -> dict[str, Any]:
@@ -279,43 +283,49 @@ def create_app(
             query=payload.query, top_k=payload.top_k
         )
 
-    # --- Customer Support Agent & Multi-turn Sessions (Client-Isolated) ---
+    # --- Customer Support Agent & Multi-turn Sessions (Principal-Isolated) ---
 
     @api_router.post("/chat", response_model=ChatResponse)
     def chat(
-        payload: ChatRequest, client_id: str = Depends(get_client_id)
+        payload: ChatRequest,
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> ChatResponse:
         try:
-            return app.state.container.agent.handle_chat(payload, owner_id=client_id)
+            return app.state.container.agent.handle_chat(
+                payload, owner_id=principal.principal_id
+            )
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     @api_router.get("/sessions", response_model=SessionListResponse)
     def list_sessions(
-        client_id: str = Depends(get_client_id),
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> SessionListResponse:
-        return app.state.container.sessions.list_sessions(owner_id=client_id)
+        return app.state.container.sessions.list_sessions(
+            owner_id=principal.principal_id
+        )
 
     @api_router.post("/sessions", response_model=SessionSummary)
     def create_session(
         payload: SessionCreateRequest | None = None,
-        client_id: str = Depends(get_client_id),
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> SessionSummary:
         title = payload.title if payload else None
         try:
             return app.state.container.sessions.create_session(
-                owner_id=client_id, title=title
+                owner_id=principal.principal_id, title=title
             )
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     @api_router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
     def get_session(
-        session_id: str, client_id: str = Depends(get_client_id)
+        session_id: str,
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> SessionDetailResponse:
         try:
             detail = app.state.container.sessions.get_session_detail(
-                session_id, owner_id=client_id
+                session_id, owner_id=principal.principal_id
             )
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -327,11 +337,11 @@ def create_app(
     def get_session_logs(
         session_id: str,
         limit: int = Query(default=50, ge=1, le=200),
-        client_id: str = Depends(get_client_id),
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> RequestLogListResponse:
         try:
             return app.state.container.sessions.get_logs(
-                owner_id=client_id, session_id=session_id, limit=limit
+                owner_id=principal.principal_id, session_id=session_id, limit=limit
             )
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -342,11 +352,11 @@ def create_app(
     def get_recent_logs(
         session_id: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
-        client_id: str = Depends(get_client_id),
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> RequestLogListResponse:
         try:
             return app.state.container.sessions.get_logs(
-                owner_id=client_id, session_id=session_id, limit=limit
+                owner_id=principal.principal_id, session_id=session_id, limit=limit
             )
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc

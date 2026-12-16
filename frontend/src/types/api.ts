@@ -1,3 +1,9 @@
+export interface AuthSession {
+  token: string;
+  principal_id: string;
+  expires_at: string;
+}
+
 export interface HealthStatus {
   status: string;
   database: string;
