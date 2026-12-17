@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     ollama_base_url: str = Field(
         default="http://localhost:11434", alias="OLLAMA_BASE_URL"
     )
+    ollama_api_key: str = Field(default="", alias="OLLAMA_API_KEY")
     ollama_model: str = Field(default="llama3.2", alias="OLLAMA_MODEL")
     ollama_embedding_model: str = Field(
         default="nomic-embed-text", alias="OLLAMA_EMBEDDING_MODEL"

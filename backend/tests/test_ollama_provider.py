@@ -319,3 +319,63 @@ def test_ollama_http_error_and_connection_error_sanitized_no_leakage(
     assert "11434" not in resp_conn.text
     assert "Errno 111" not in resp_conn.text
     assert "Connection refused" not in resp_conn.text
+
+
+def test_ollama_sends_bearer_api_key_and_ngrok_header(tmp_path: Path):
+    seen_headers: list[tuple[str, str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(
+            (
+                request.url.path,
+                request.headers.get("authorization"),
+                request.headers.get("ngrok-skip-browser-warning"),
+            )
+        )
+        if request.url.path == "/api/embeddings":
+            return httpx.Response(200, json={"embedding": [0.5, 0.5, 0.0, 0.0]})
+        if request.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={"message": {"role": "assistant", "content": "Verified reply [doc.md #0]."}},
+            )
+        return httpx.Response(404)
+
+    settings = _make_ollama_settings(tmp_path)
+    settings.ollama_api_key = "super-secret-minipc-key-1234567890"
+    llm = LLMService(settings, http_transport=httpx.MockTransport(handler))
+
+    vec = llm.embed_text("hello")
+    assert vec == [0.5, 0.5, 0.0, 0.0]
+
+    chunk = SearchChunkResult(
+        chunk_id="c1",
+        doc_id="d1",
+        filename="doc.md",
+        chunk_index=0,
+        char_start=0,
+        char_end=20,
+        content="Return policy is 30 days.",
+        excerpt="Return policy is 30 days.",
+        score=0.95,
+    )
+    reply = llm.generate_rag_answer("return?", [chunk])
+    assert "Verified reply" in reply
+    assert seen_headers == [
+        ("/api/embeddings", "Bearer super-secret-minipc-key-1234567890", "true"),
+        ("/api/chat", "Bearer super-secret-minipc-key-1234567890", "true"),
+    ]
+
+
+def test_ollama_local_embedding_fallback(tmp_path: Path):
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
+    settings = _make_ollama_settings(tmp_path)
+    settings.ollama_embedding_model = "local"
+    llm = LLMService(settings, http_transport=httpx.MockTransport(fail_if_called))
+
+    vec = llm.embed_text("30-day return and refund policy")
+    assert len(vec) == 512
+    assert any(v != 0.0 for v in vec)
+

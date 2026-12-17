@@ -1,0 +1,37 @@
+server {
+    listen 8080;
+    server_name _;
+
+    # Limit request payload size to prevent abuse
+    client_max_body_size 2m;
+
+    # Health probe for container / local checks (no secret leaked)
+    location = /proxy-health {
+        default_type application/json;
+        return 200 '{"status":"ok"}';
+    }
+
+    # Allowlist ONLY inference & listing endpoints
+    location ~ ^/api/(chat|embeddings|tags)$ {
+        if ($http_authorization != "Bearer ${OLLAMA_API_KEY}") {
+            default_type application/json;
+            return 401 '{"error":"Unauthorized"}';
+        }
+
+        proxy_pass http://host.docker.internal:11434;
+        proxy_http_version 1.1;
+        proxy_set_header Host localhost;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+
+    # Block all management/destructive Ollama routes (/api/pull, /api/delete, /api/create, etc.)
+    location / {
+        default_type application/json;
+        return 403 '{"error":"Forbidden"}';
+    }
+}

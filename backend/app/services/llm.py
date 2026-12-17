@@ -351,6 +351,13 @@ class LLMService:
             )
         return base_url
 
+    def _ollama_headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {"ngrok-skip-browser-warning": "true"}
+        api_key = self.settings.ollama_api_key.strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        return headers
+
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
@@ -404,17 +411,21 @@ class LLMService:
         return embeddings
 
     def _embed_ollama(self, texts: list[str]) -> list[list[float]]:
+        model = self.settings.ollama_embedding_model.strip()
+        if not model or model.lower() == "local":
+            return [deterministic_embed(t) for t in texts]
         base_url = self._ollama_base_url()
         endpoint = f"{base_url}/api/embeddings"
-        model = self.settings.ollama_embedding_model
         timeout = self.settings.ollama_timeout_seconds
         embeddings: list[list[float]] = []
 
         try:
+            headers = self._ollama_headers()
             with self._build_http_client(timeout) as client:
                 for text in texts:
                     resp = client.post(
                         endpoint,
+                        headers=headers,
                         json={"model": model, "prompt": text},
                     )
                     resp.raise_for_status()
@@ -655,9 +666,11 @@ class LLMService:
         ]
 
         try:
+            headers = self._ollama_headers()
             with self._build_http_client(timeout) as client:
                 resp = client.post(
                     endpoint,
+                    headers=headers,
                     json={
                         "model": model,
                         "messages": messages,

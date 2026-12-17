@@ -1,0 +1,27 @@
+services:
+  nginx-auth-proxy:
+    image: nginx:1.27-alpine
+    container_name: ollama-auth-proxy
+    restart: unless-stopped
+    environment:
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:?OLLAMA_API_KEY is required}
+      NGINX_ENVSUBST_FILTER: ^OLLAMA_API_KEY$
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  ngrok-tunnel:
+    image: ngrok/ngrok:latest
+    container_name: ollama-ngrok-tunnel
+    restart: unless-stopped
+    depends_on:
+      - nginx-auth-proxy
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:?NGROK_AUTHTOKEN is required}
+    command:
+      - "http"
+      - "nginx-auth-proxy:8080"
+      - "--url=${NGROK_STATIC_DOMAIN:?NGROK_STATIC_DOMAIN is required}"
