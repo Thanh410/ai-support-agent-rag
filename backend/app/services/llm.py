@@ -239,6 +239,21 @@ SYNONYM_MAP: dict[str, str] = {
     "unauthorized": "unauthorized",
     "fraudulent": "unauthorized",
     "disputes": "dispute",
+    "appointments": "appointment",
+    "visits": "visit",
+    "rescheduling": "reschedule",
+    "rescheduled": "reschedule",
+    "copays": "copay",
+    "co-pay": "copay",
+    "co-pays": "copay",
+    "telemedicine": "telehealth",
+    "credits": "credit",
+    "seats": "seat",
+    "licenses": "license",
+    "prorated": "prorate",
+    "pro-rated": "prorate",
+    "proration": "prorate",
+    "renewals": "renewal",
 }
 
 

@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from app.db import Database
 from app.schemas.chat import HandoffTicket
-from app.schemas.documents import RagQueryResponse
+from app.schemas.documents import Citation, RagQueryResponse
 from app.schemas.tools import (
     EscalateToHumanArgs,
     LookupOrderArgs,
@@ -84,7 +84,7 @@ class ToolExecutor:
         if self.order_lookup_override is not None:
             return self.order_lookup_override(normalized)
 
-        return self.db.get_order(normalized)
+        return self.db.get_business_record(normalized)
 
     def lookup_order(
         self, args: LookupOrderArgs
@@ -163,9 +163,26 @@ class ToolExecutor:
                 arguments={"order_id": order_id},
                 status="not_found",
                 latency_ms=elapsed_ms,
-                result_summary=f"Order {order_id} was not found",
+                result_summary=f"Record {order_id} was not found",
                 error_code="ORDER_NOT_FOUND",
-                public_message=f"No order matches ID '{order_id}'.",
+                public_message=f"No record matches ID '{order_id}'.",
+            )
+
+        record_type = order.get("record_type", "order")
+        if record_type == "appointment":
+            summary = (
+                f"Found appointment {order['appointment_id']} "
+                f"({order['status']}, {order['doctor_name']})"
+            )
+        elif record_type == "invoice":
+            summary = (
+                f"Found invoice {order['invoice_id']} "
+                f"({order['status']}, ${order['amount']:.2f})"
+            )
+        else:
+            summary = (
+                f"Found {order['order_id']} "
+                f"({order['status']}, ${order['total_amount']:.2f})"
             )
 
         return order, ToolCallRecord(
@@ -173,7 +190,7 @@ class ToolExecutor:
             arguments={"order_id": order_id},
             status="success",
             latency_ms=elapsed_ms,
-            result_summary=f"Found {order['order_id']} ({order['status']}, ${order['total_amount']:.2f})",
+            result_summary=summary,
         )
 
     def search_knowledge_base(
@@ -182,16 +199,26 @@ class ToolExecutor:
         validated = SearchKnowledgeBaseArgs.model_validate(args.model_dump())
         started = time.perf_counter()
         try:
-            rag_res = self.rag.query(query=validated.query, top_k=validated.top_k)
+            rag_res = self.rag.query(
+                query=validated.query,
+                top_k=validated.top_k,
+                industry=validated.industry,
+            )
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             summary = (
                 f"Insufficient evidence (top_score={rag_res.top_score:.3f} < {rag_res.threshold})"
                 if rag_res.insufficient_evidence
                 else f"Retrieved {len(rag_res.citations)} citations (top_score={rag_res.top_score:.3f})"
             )
+            call_args: dict[str, Any] = {
+                "query": validated.query,
+                "top_k": validated.top_k,
+            }
+            if validated.industry:
+                call_args["industry"] = validated.industry
             return rag_res, ToolCallRecord(
                 tool_name="search_knowledge_base",
-                arguments={"query": validated.query, "top_k": validated.top_k},
+                arguments=call_args,
                 status="success",
                 latency_ms=elapsed_ms,
                 result_summary=summary,
@@ -234,11 +261,15 @@ class ToolExecutor:
     ) -> tuple[HandoffTicket, ToolCallRecord]:
         validated = EscalateToHumanArgs.model_validate(args.model_dump())
         started = time.perf_counter()
+        draft_cites = [Citation(**c) for c in validated.draft_citations]
         ticket = self.sessions.create_handoff_ticket(
             session_id=session_id,
             reason=validated.reason,
             summary=validated.summary,
             priority=validated.priority,
+            ai_draft_reply=validated.ai_draft_reply,
+            draft_citations=draft_cites,
+            order_ref=validated.order_ref,
         )
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         return ticket, ToolCallRecord(

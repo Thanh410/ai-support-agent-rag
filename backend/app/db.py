@@ -96,6 +96,68 @@ SAMPLE_ORDERS: list[dict[str, Any]] = [
     },
 ]
 
+SAMPLE_APPOINTMENTS: list[dict[str, Any]] = [
+    {
+        "appointment_id": "APT-2001",
+        "patient_name": "Linh Pham",
+        "patient_email": "linh.pham@example.com",
+        "doctor_name": "Dr. Hannah Morales",
+        "department": "Cardiology",
+        "visit_type": "in_person",
+        "scheduled_at": "2026-12-20T10:30:00Z",
+        "location": "NovaCare Downtown Medical Center — Suite 402",
+        "status": "confirmed",
+        "insurance_plan": "BlueCross BlueShield PPO",
+        "copay_amount": 30.00,
+        "notes": "Please arrive 15 minutes early with photo ID and insurance card. Fasting is not required.",
+    },
+    {
+        "appointment_id": "APT-2002",
+        "patient_name": "Marcus Chen",
+        "patient_email": "marcus.chen@example.com",
+        "doctor_name": "Dr. Kevin Patel",
+        "department": "Dermatology",
+        "visit_type": "telehealth",
+        "scheduled_at": "2026-12-21T14:00:00Z",
+        "location": "NovaCare Virtual Telehealth Clinic",
+        "status": "reschedule_requested",
+        "insurance_plan": "Aetna HMO",
+        "copay_amount": 25.00,
+        "notes": "HIPAA video link will be emailed 30 minutes prior to visit. Patient asked to confirm afternoon slot.",
+    },
+]
+
+SAMPLE_INVOICES: list[dict[str, Any]] = [
+    {
+        "invoice_id": "INV-3001",
+        "account_name": "Acme Robotics Inc.",
+        "billing_email": "ap@acmerobotics.example.com",
+        "plan_name": "Enterprise Annual",
+        "seat_count": 120,
+        "amount": 14400.00,
+        "currency": "USD",
+        "status": "overdue",
+        "due_date": "2026-12-10",
+        "payment_terms": "Net-30 ACH / Wire Transfer",
+        "account_manager": "claire.wu@novacloud.io",
+        "notes": "Invoice is 7 days past due. 15-day grace period is active through 2026-12-25 with zero service interruption.",
+    },
+    {
+        "invoice_id": "INV-3002",
+        "account_name": "BrightPath Logistics",
+        "billing_email": "finance@brightpath.example.com",
+        "plan_name": "Pro Monthly",
+        "seat_count": 35,
+        "amount": 2450.00,
+        "currency": "USD",
+        "status": "paid",
+        "due_date": "2026-12-01",
+        "payment_terms": "Auto-Pay Corporate Visa",
+        "account_manager": "daniel.cho@novacloud.io",
+        "notes": "Paid in full on 2026-12-01. Workspace is eligible for pro-rated mid-cycle seat upgrades anytime.",
+    },
+]
+
 
 class Database:
     """Parameterized SQLite database wrapper for documents, chunks, orders, sessions, and logs."""
@@ -131,6 +193,7 @@ class Database:
                     file_size INTEGER NOT NULL,
                     chunk_count INTEGER NOT NULL,
                     content_hash TEXT NOT NULL,
+                    industry TEXT NOT NULL DEFAULT 'ecommerce',
                     created_at TEXT NOT NULL
                 );
 
@@ -143,6 +206,7 @@ class Database:
                     char_end INTEGER NOT NULL,
                     content TEXT NOT NULL,
                     embedding_json TEXT NOT NULL,
+                    industry TEXT NOT NULL DEFAULT 'ecommerce',
                     created_at TEXT NOT NULL
                 );
 
@@ -160,6 +224,36 @@ class Database:
                     tracking_number TEXT,
                     estimated_delivery TEXT,
                     last_update TEXT NOT NULL,
+                    notes TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS appointments (
+                    appointment_id TEXT PRIMARY KEY,
+                    patient_name TEXT NOT NULL,
+                    patient_email TEXT NOT NULL,
+                    doctor_name TEXT NOT NULL,
+                    department TEXT NOT NULL,
+                    visit_type TEXT NOT NULL,
+                    scheduled_at TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    insurance_plan TEXT NOT NULL,
+                    copay_amount REAL NOT NULL,
+                    notes TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS invoices (
+                    invoice_id TEXT PRIMARY KEY,
+                    account_name TEXT NOT NULL,
+                    billing_email TEXT NOT NULL,
+                    plan_name TEXT NOT NULL,
+                    seat_count INTEGER NOT NULL,
+                    amount REAL NOT NULL,
+                    currency TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    due_date TEXT NOT NULL,
+                    payment_terms TEXT NOT NULL,
+                    account_manager TEXT NOT NULL,
                     notes TEXT
                 );
 
@@ -194,7 +288,12 @@ class Database:
                     reason TEXT NOT NULL,
                     summary TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'open',
-                    priority TEXT NOT NULL DEFAULT 'normal',
+                    priority TEXT NOT NULL DEFAULT 'medium',
+                    ai_draft_reply TEXT NOT NULL DEFAULT '',
+                    draft_citations_json TEXT NOT NULL DEFAULT '[]',
+                    approved_reply TEXT,
+                    resolved_at TEXT,
+                    order_ref TEXT,
                     created_at TEXT NOT NULL
                 );
 
@@ -237,11 +336,44 @@ class Database:
             )
             self._ensure_column(conn, "request_logs", "error_code", "TEXT")
             self._ensure_column(conn, "request_logs", "public_message", "TEXT")
+            self._ensure_column(
+                conn,
+                "documents",
+                "industry",
+                "TEXT NOT NULL DEFAULT 'ecommerce'",
+            )
+            self._ensure_column(
+                conn,
+                "chunks",
+                "industry",
+                "TEXT NOT NULL DEFAULT 'ecommerce'",
+            )
+            self._ensure_column(
+                conn,
+                "handoff_tickets",
+                "ai_draft_reply",
+                "TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                conn,
+                "handoff_tickets",
+                "draft_citations_json",
+                "TEXT NOT NULL DEFAULT '[]'",
+            )
+            self._ensure_column(conn, "handoff_tickets", "approved_reply", "TEXT")
+            self._ensure_column(conn, "handoff_tickets", "resolved_at", "TEXT")
+            self._ensure_column(conn, "handoff_tickets", "order_ref", "TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sessions_owner_id ON sessions(owner_id);"
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_logs_owner_id ON request_logs(owner_id);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_documents_industry ON documents(industry);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_chunks_industry ON chunks(industry);"
             )
 
     @staticmethod
@@ -286,18 +418,91 @@ class Database:
                 )
             return len(SAMPLE_ORDERS)
 
+    def seed_industry_records_if_empty(self) -> dict[str, int]:
+        seeded = {"appointments": 0, "invoices": 0}
+        with self.connection() as conn:
+            apt_count = conn.execute("SELECT COUNT(*) FROM appointments").fetchone()[0]
+            if apt_count == 0:
+                for apt in SAMPLE_APPOINTMENTS:
+                    conn.execute(
+                        """
+                        INSERT INTO appointments (
+                            appointment_id, patient_name, patient_email, doctor_name,
+                            department, visit_type, scheduled_at, location, status,
+                            insurance_plan, copay_amount, notes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            apt["appointment_id"],
+                            apt["patient_name"],
+                            apt["patient_email"],
+                            apt["doctor_name"],
+                            apt["department"],
+                            apt["visit_type"],
+                            apt["scheduled_at"],
+                            apt["location"],
+                            apt["status"],
+                            apt["insurance_plan"],
+                            apt["copay_amount"],
+                            apt["notes"],
+                        ),
+                    )
+                seeded["appointments"] = len(SAMPLE_APPOINTMENTS)
+
+            inv_count = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+            if inv_count == 0:
+                for inv in SAMPLE_INVOICES:
+                    conn.execute(
+                        """
+                        INSERT INTO invoices (
+                            invoice_id, account_name, billing_email, plan_name,
+                            seat_count, amount, currency, status, due_date,
+                            payment_terms, account_manager, notes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            inv["invoice_id"],
+                            inv["account_name"],
+                            inv["billing_email"],
+                            inv["plan_name"],
+                            inv["seat_count"],
+                            inv["amount"],
+                            inv["currency"],
+                            inv["status"],
+                            inv["due_date"],
+                            inv["payment_terms"],
+                            inv["account_manager"],
+                            inv["notes"],
+                        ),
+                    )
+                seeded["invoices"] = len(SAMPLE_INVOICES)
+        return seeded
+
     def health_stats(self) -> dict[str, Any]:
         with self.connection() as conn:
             conn.execute("SELECT 1").fetchone()
-            doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            doc_count = conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE industry = 'ecommerce'"
+            ).fetchone()[0]
+            total_doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
             chunk_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
             order_count = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+            appointment_count = conn.execute("SELECT COUNT(*) FROM appointments").fetchone()[0]
+            invoice_count = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
             session_count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            ind_rows = conn.execute(
+                "SELECT industry, COUNT(*) AS cnt FROM documents GROUP BY industry"
+            ).fetchall()
+        industry_counts = {row["industry"]: int(row["cnt"]) for row in ind_rows}
         return {
             "database": "connected",
             "document_count": int(doc_count),
+            "total_document_count": int(total_doc_count),
+            "industry_document_counts": industry_counts,
             "chunk_count": int(chunk_count),
             "order_count": int(order_count),
+            "appointment_count": int(appointment_count),
+            "invoice_count": int(invoice_count),
             "session_count": int(session_count),
         }
 
@@ -344,3 +549,110 @@ class Database:
                 }
                 for row in rows
             ]
+
+    def get_appointment(self, appointment_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM appointments WHERE UPPER(appointment_id) = UPPER(?)",
+                (appointment_id.strip(),),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "record_type": "appointment",
+                "appointment_id": row["appointment_id"],
+                "patient_name": row["patient_name"],
+                "patient_email": row["patient_email"],
+                "doctor_name": row["doctor_name"],
+                "department": row["department"],
+                "visit_type": row["visit_type"],
+                "scheduled_at": row["scheduled_at"],
+                "location": row["location"],
+                "status": row["status"],
+                "insurance_plan": row["insurance_plan"],
+                "copay_amount": row["copay_amount"],
+                "notes": row["notes"],
+            }
+
+    def list_appointments(self) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM appointments ORDER BY appointment_id ASC"
+            ).fetchall()
+            return [
+                {
+                    "record_type": "appointment",
+                    "appointment_id": row["appointment_id"],
+                    "patient_name": row["patient_name"],
+                    "patient_email": row["patient_email"],
+                    "doctor_name": row["doctor_name"],
+                    "department": row["department"],
+                    "visit_type": row["visit_type"],
+                    "scheduled_at": row["scheduled_at"],
+                    "location": row["location"],
+                    "status": row["status"],
+                    "insurance_plan": row["insurance_plan"],
+                    "copay_amount": row["copay_amount"],
+                    "notes": row["notes"],
+                }
+                for row in rows
+            ]
+
+    def get_invoice(self, invoice_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM invoices WHERE UPPER(invoice_id) = UPPER(?)",
+                (invoice_id.strip(),),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "record_type": "invoice",
+                "invoice_id": row["invoice_id"],
+                "account_name": row["account_name"],
+                "billing_email": row["billing_email"],
+                "plan_name": row["plan_name"],
+                "seat_count": row["seat_count"],
+                "amount": row["amount"],
+                "currency": row["currency"],
+                "status": row["status"],
+                "due_date": row["due_date"],
+                "payment_terms": row["payment_terms"],
+                "account_manager": row["account_manager"],
+                "notes": row["notes"],
+            }
+
+    def list_invoices(self) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM invoices ORDER BY invoice_id ASC"
+            ).fetchall()
+            return [
+                {
+                    "record_type": "invoice",
+                    "invoice_id": row["invoice_id"],
+                    "account_name": row["account_name"],
+                    "billing_email": row["billing_email"],
+                    "plan_name": row["plan_name"],
+                    "seat_count": row["seat_count"],
+                    "amount": row["amount"],
+                    "currency": row["currency"],
+                    "status": row["status"],
+                    "due_date": row["due_date"],
+                    "payment_terms": row["payment_terms"],
+                    "account_manager": row["account_manager"],
+                    "notes": row["notes"],
+                }
+                for row in rows
+            ]
+
+    def get_business_record(self, record_id: str) -> dict[str, Any] | None:
+        normalized = record_id.strip().upper()
+        if normalized.startswith("APT-"):
+            return self.get_appointment(normalized)
+        if normalized.startswith("INV-"):
+            return self.get_invoice(normalized)
+        order = self.get_order(normalized)
+        if order is not None:
+            order["record_type"] = "order"
+        return order

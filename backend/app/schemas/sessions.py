@@ -43,3 +43,8 @@ class SessionDetailResponse(BaseModel):
     session: SessionSummary
     messages: list[MessageRecord]
     handoff_tickets: list[HandoffTicket]
+
+
+class HandoffActionResponse(BaseModel):
+    ticket: HandoffTicket
+    appended_message: MessageRecord | None = None

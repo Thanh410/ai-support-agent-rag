@@ -21,7 +21,12 @@ from app.schemas.documents import (
     SearchChunkResult,
     SearchResponse,
 )
-from app.services.llm import LLMService, cosine_similarity
+from app.services.llm import (
+    LLMProviderError,
+    LLMService,
+    cosine_similarity,
+    deterministic_embed,
+)
 
 logger = logging.getLogger("support_agent.rag")
 
@@ -220,34 +225,70 @@ class RAGService:
         self.settings = settings
 
     def seed_sample_documents_if_empty(self) -> int:
-        with self.db.connection() as conn:
-            count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-            if count > 0:
-                return 0
-
         sample_dir = self.settings.resolved_sample_data_dir()
         if not sample_dir.exists():
             return 0
 
         seeded = 0
-        for file_path in sorted(sample_dir.iterdir()):
-            if file_path.is_file() and file_path.suffix.lower() in ALLOWED_EXTENSIONS:
-                raw = file_path.read_bytes()
-                ctype = (
-                    "text/markdown"
-                    if file_path.suffix.lower() == ".md"
-                    else "application/pdf"
-                    if file_path.suffix.lower() == ".pdf"
-                    else "text/plain"
-                )
-                self.ingest_file(
-                    file_path.name,
-                    raw,
-                    content_type=ctype,
-                    enforce_upload_limit=False,
-                )
-                seeded += 1
+        with self.db.connection() as conn:
+            ecom_count = conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE industry = 'ecommerce'"
+            ).fetchone()[0]
+        if ecom_count == 0:
+            for file_path in sorted(sample_dir.iterdir()):
+                if file_path.is_file() and file_path.suffix.lower() in ALLOWED_EXTENSIONS:
+                    self._ingest_sample_path(file_path, industry="ecommerce")
+                    seeded += 1
+
+        for industry in ("healthcare", "b2b_saas"):
+            ind_dir = sample_dir / industry
+            if not ind_dir.exists() or not ind_dir.is_dir():
+                continue
+            with self.db.connection() as conn:
+                ind_count = conn.execute(
+                    "SELECT COUNT(*) FROM documents WHERE industry = ?",
+                    (industry,),
+                ).fetchone()[0]
+            if ind_count > 0:
+                continue
+            for file_path in sorted(ind_dir.iterdir()):
+                if file_path.is_file() and file_path.suffix.lower() in ALLOWED_EXTENSIONS:
+                    self._ingest_sample_path(file_path, industry=industry)
+                    seeded += 1
         return seeded
+
+    def _ingest_sample_path(self, file_path: Path, *, industry: str) -> None:
+        raw = file_path.read_bytes()
+        ctype = (
+            "text/markdown"
+            if file_path.suffix.lower() == ".md"
+            else "application/pdf"
+            if file_path.suffix.lower() == ".pdf"
+            else "text/plain"
+        )
+        try:
+            self.ingest_file(
+                file_path.name,
+                raw,
+                content_type=ctype,
+                industry=industry,
+                enforce_upload_limit=False,
+            )
+        except LLMProviderError as exc:
+            logger.warning(
+                "Sample seed embedding fell back to deterministic vectors for %s (%s): %s",
+                file_path.name,
+                industry,
+                exc.error_code,
+            )
+            self.ingest_file(
+                file_path.name,
+                raw,
+                content_type=ctype,
+                industry=industry,
+                enforce_upload_limit=False,
+                use_deterministic_embeddings=True,
+            )
 
     def ingest_file(
         self,
@@ -255,9 +296,14 @@ class RAGService:
         raw_bytes: bytes,
         content_type: str = "application/octet-stream",
         *,
+        industry: str = "ecommerce",
         enforce_upload_limit: bool = True,
+        use_deterministic_embeddings: bool = False,
     ) -> DocumentInfo:
         safe_filename = Path(filename).name
+        normalized_industry = (industry or "ecommerce").strip().lower()
+        if normalized_industry not in {"ecommerce", "healthcare", "b2b_saas"}:
+            normalized_industry = "ecommerce"
         text = extract_text_from_bytes(
             safe_filename,
             raw_bytes,
@@ -272,7 +318,12 @@ class RAGService:
             chunk_size=self.settings.rag_chunk_size,
             overlap=self.settings.rag_chunk_overlap,
         )
-        embeddings = self.llm.embed_texts([str(c["content"]) for c in chunks])
+        chunk_texts = [str(c["content"]) for c in chunks]
+        embeddings = (
+            [deterministic_embed(t) for t in chunk_texts]
+            if use_deterministic_embeddings
+            else self.llm.embed_texts(chunk_texts)
+        )
 
         doc_id = f"doc_{uuid.uuid4().hex[:10]}"
         now = utc_now_iso()
@@ -282,8 +333,8 @@ class RAGService:
             conn.execute(
                 """
                 INSERT INTO documents (
-                    id, filename, content_type, file_size, chunk_count, content_hash, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    id, filename, content_type, file_size, chunk_count, content_hash, industry, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     doc_id,
@@ -292,6 +343,7 @@ class RAGService:
                     len(raw_bytes),
                     len(chunks),
                     content_hash,
+                    normalized_industry,
                     now,
                 ),
             )
@@ -301,8 +353,8 @@ class RAGService:
                     """
                     INSERT INTO chunks (
                         id, doc_id, filename, chunk_index, char_start, char_end,
-                        content, embedding_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        content, embedding_json, industry, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         chunk_id,
@@ -313,6 +365,7 @@ class RAGService:
                         int(chunk["char_end"]),
                         str(chunk["content"]),
                         json.dumps(embedding),
+                        normalized_industry,
                         now,
                     ),
                 )
@@ -323,18 +376,31 @@ class RAGService:
             content_type=content_type or "application/octet-stream",
             file_size=len(raw_bytes),
             chunk_count=len(chunks),
+            industry=normalized_industry,
             created_at=now,
         )
 
-    def list_documents(self) -> DocumentListResponse:
+    def list_documents(self, *, industry: str | None = None) -> DocumentListResponse:
+        normalized = (industry or "ecommerce").strip().lower()
         with self.db.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, filename, content_type, file_size, chunk_count, created_at
-                FROM documents
-                ORDER BY created_at DESC, filename ASC
-                """
-            ).fetchall()
+            if normalized == "all":
+                rows = conn.execute(
+                    """
+                    SELECT id, filename, content_type, file_size, chunk_count, industry, created_at
+                    FROM documents
+                    ORDER BY created_at DESC, filename ASC
+                    """
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, filename, content_type, file_size, chunk_count, industry, created_at
+                    FROM documents
+                    WHERE industry = ?
+                    ORDER BY created_at DESC, filename ASC
+                    """,
+                    (normalized,),
+                ).fetchall()
 
         docs = [
             DocumentInfo(
@@ -343,6 +409,7 @@ class RAGService:
                 content_type=r["content_type"],
                 file_size=r["file_size"],
                 chunk_count=r["chunk_count"],
+                industry=r["industry"],
                 created_at=r["created_at"],
             )
             for r in rows
@@ -353,18 +420,35 @@ class RAGService:
             total_chunks=sum(d.chunk_count for d in docs),
         )
 
-    def search(self, query: str, top_k: int | None = None) -> SearchResponse:
+    def search(
+        self,
+        query: str,
+        top_k: int | None = None,
+        *,
+        industry: str | None = None,
+    ) -> SearchResponse:
         k = top_k or self.settings.rag_top_k
         threshold = self.settings.rag_similarity_threshold
         query_vec = self.llm.embed_text(query)
+        normalized_ind = (industry or "").strip().lower()
 
         with self.db.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
-                FROM chunks
-                """
-            ).fetchall()
+            if normalized_ind and normalized_ind != "all":
+                rows = conn.execute(
+                    """
+                    SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
+                    FROM chunks
+                    WHERE industry = ?
+                    """,
+                    (normalized_ind,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
+                    FROM chunks
+                    """
+                ).fetchall()
 
         scored: list[SearchChunkResult] = []
         for row in rows:
@@ -396,8 +480,14 @@ class RAGService:
             results=top_results,
         )
 
-    def query(self, query: str, top_k: int | None = None) -> RagQueryResponse:
-        search_res = self.search(query=query, top_k=top_k)
+    def query(
+        self,
+        query: str,
+        top_k: int | None = None,
+        *,
+        industry: str | None = None,
+    ) -> RagQueryResponse:
+        search_res = self.search(query=query, top_k=top_k, industry=industry)
         top_score = search_res.results[0].score if search_res.results else 0.0
 
         if search_res.insufficient_evidence:

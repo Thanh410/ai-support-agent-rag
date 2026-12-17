@@ -25,7 +25,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.config import Settings, get_settings
 from app.db import Database
 from app.schemas.auth import AuthSessionResponse
-from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.chat import (
+    ChatRequest,
+    ChatResponse,
+    HandoffApproveRequest,
+    HandoffListResponse,
+)
 from app.schemas.documents import (
     DocumentListResponse,
     DocumentUploadResponse,
@@ -34,9 +39,15 @@ from app.schemas.documents import (
     SearchRequest,
     SearchResponse,
 )
-from app.schemas.eval import EvalReportResponse
+from app.schemas.eval import (
+    EvalCompareResponse,
+    EvalReportResponse,
+    EvalSimulateRequest,
+    EvalSimulateResponse,
+)
 from app.schemas.logs import RequestLogListResponse
 from app.schemas.sessions import (
+    HandoffActionResponse,
     SessionCreateRequest,
     SessionDetailResponse,
     SessionListResponse,
@@ -44,6 +55,7 @@ from app.schemas.sessions import (
 )
 from app.services.agent import SupportAgentService
 from app.services.auth import AuthPrincipal, AuthService, AuthTokenError
+from app.services.eval_service import build_compare_response, run_simulation
 from app.services.llm import LLMProviderError, LLMService
 from app.services.rag import (
     DocumentTooLargeError,
@@ -52,6 +64,7 @@ from app.services.rag import (
     read_upload_bounded,
 )
 from app.services.sessions import (
+    HandoffNotFoundError,
     SessionAccessDeniedError,
     SessionNotFoundError,
     SessionService,
@@ -112,6 +125,7 @@ def build_services(
     )
     if auto_seed:
         db.seed_orders_if_empty()
+        db.seed_industry_records_if_empty()
         rag.seed_sample_documents_if_empty()
     return ServiceContainer(
         settings=cfg,
@@ -223,8 +237,12 @@ def create_app(
             "status": "ok",
             "database": stats["database"],
             "document_count": stats["document_count"],
+            "total_document_count": stats["total_document_count"],
+            "industry_document_counts": stats["industry_document_counts"],
             "chunk_count": stats["chunk_count"],
             "order_count": stats["order_count"],
+            "appointment_count": stats["appointment_count"],
+            "invoice_count": stats["invoice_count"],
             "session_count": stats["session_count"],
             "llm_provider": app.state.container.settings.llm_provider,
             "demo_mode": app.state.container.settings.demo_mode,
@@ -246,11 +264,24 @@ def create_app(
     def list_orders() -> dict[str, Any]:
         return {"orders": app.state.container.db.list_orders()}
 
+    @api_router.get("/records")
+    def list_industry_records(
+        industry: str = Query(default="ecommerce"),
+    ) -> dict[str, Any]:
+        normalized = industry.strip().lower()
+        if normalized == "healthcare":
+            return {"industry": "healthcare", "records": app.state.container.db.list_appointments()}
+        if normalized == "b2b_saas":
+            return {"industry": "b2b_saas", "records": app.state.container.db.list_invoices()}
+        return {"industry": "ecommerce", "records": app.state.container.db.list_orders()}
+
     # --- RAG Knowledge Base Endpoints ---
 
     @api_router.post("/documents/upload", response_model=DocumentUploadResponse)
     async def upload_document(
-        request: Request, file: UploadFile = File(...)
+        request: Request,
+        file: UploadFile = File(...),
+        industry: str = Query(default="ecommerce"),
     ) -> DocumentUploadResponse:
         max_bytes = app.state.container.settings.max_upload_bytes
         raw_cl = request.headers.get("content-length")
@@ -271,6 +302,7 @@ def create_app(
                 filename=file.filename or "",
                 raw_bytes=raw_bytes,
                 content_type=file.content_type or "application/octet-stream",
+                industry=industry,
             )
         except DocumentTooLargeError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -283,20 +315,22 @@ def create_app(
         )
 
     @api_router.get("/documents", response_model=DocumentListResponse)
-    def list_documents() -> DocumentListResponse:
-        return app.state.container.rag.list_documents()
+    def list_documents(
+        industry: str | None = Query(default=None),
+    ) -> DocumentListResponse:
+        return app.state.container.rag.list_documents(industry=industry)
 
     @api_router.post("/documents/search", response_model=SearchResponse)
     @api_router.post("/rag/search", response_model=SearchResponse)
     def search_documents(payload: SearchRequest) -> SearchResponse:
         return app.state.container.rag.search(
-            query=payload.query, top_k=payload.top_k
+            query=payload.query, top_k=payload.top_k, industry=payload.industry
         )
 
     @api_router.post("/rag/query", response_model=RagQueryResponse)
     def rag_query(payload: RagQueryRequest) -> RagQueryResponse:
         return app.state.container.rag.query(
-            query=payload.query, top_k=payload.top_k
+            query=payload.query, top_k=payload.top_k, industry=payload.industry
         )
 
     # --- Customer Support Agent & Multi-turn Sessions (Principal-Isolated) ---
@@ -379,7 +413,52 @@ def create_app(
         except SessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    # --- RAG Evaluation Report Endpoint ---
+    # --- Human-in-the-Loop Support Inbox Endpoints (Principal-Isolated) ---
+
+    @api_router.get("/handoffs", response_model=HandoffListResponse)
+    def list_handoffs(
+        status: str | None = Query(default=None),
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> HandoffListResponse:
+        return app.state.container.sessions.list_handoffs(
+            owner_id=principal.principal_id, status=status
+        )
+
+    @api_router.post("/handoffs/{ticket_id}/approve", response_model=HandoffActionResponse)
+    def approve_handoff(
+        ticket_id: str,
+        payload: HandoffApproveRequest,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> HandoffActionResponse:
+        try:
+            return app.state.container.sessions.approve_handoff_ticket(
+                ticket_id=ticket_id,
+                reply_text=payload.reply_text,
+                owner_id=principal.principal_id,
+            )
+        except HandoffNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SessionAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api_router.post("/handoffs/{ticket_id}/resolve", response_model=HandoffActionResponse)
+    def resolve_handoff(
+        ticket_id: str,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> HandoffActionResponse:
+        try:
+            return app.state.container.sessions.resolve_handoff_ticket(
+                ticket_id=ticket_id,
+                owner_id=principal.principal_id,
+            )
+        except HandoffNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SessionAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    # --- RAG Evaluation, Prompt Versioning & Cost Observatory Endpoints ---
 
     @api_router.get("/eval/report", response_model=EvalReportResponse)
     def get_eval_report() -> EvalReportResponse:
@@ -391,6 +470,14 @@ def create_app(
             )
         data = json.loads(report_path.read_text(encoding="utf-8"))
         return EvalReportResponse(**data)
+
+    @api_router.get("/eval/compare", response_model=EvalCompareResponse)
+    def compare_eval_prompts() -> EvalCompareResponse:
+        return build_compare_response()
+
+    @api_router.post("/eval/simulate", response_model=EvalSimulateResponse)
+    def simulate_eval_prompt(payload: EvalSimulateRequest) -> EvalSimulateResponse:
+        return run_simulation(payload.prompt_version)
 
     app.include_router(api_router)
     return app

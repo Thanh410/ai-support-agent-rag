@@ -25,11 +25,11 @@ from app.services.tools import ToolExecutor
 
 logger = logging.getLogger("support_agent.requests")
 
-ORDER_ID_PATTERN = re.compile(r"\bORD-[A-Z0-9]+\b", re.IGNORECASE)
+ORDER_ID_PATTERN = re.compile(r"\b(?:ORD|APT|INV)-[A-Z0-9]+\b", re.IGNORECASE)
 
 EXPLICIT_HUMAN_PATTERNS = [
     r"\b(human|real person|live agent|support agent|representative|supervisor|manager)\b",
-    r"\b(speak|talk|connect|transfer|escalate)\b.{0,25}\b(human|agent|person|specialist|someone|manager)\b",
+    r"\b(speak|talk|connect|transfer|escalate)\b.{0,25}\b(human|agent|person|specialist|someone|manager|nurse|billing)\b",
     r"\bnhân viên\b|\bngười thật\b|\bgặp tư vấn\b",
 ]
 
@@ -40,13 +40,14 @@ SENSITIVE_ESCALATION_PATTERNS = [
 
 ORDER_FOLLOWUP_PATTERNS = [
     r"\b(my order|that order|this order|the order|the package|the shipment|my package)\b",
+    r"\b(my appointment|that appointment|this appointment|the appointment|my visit|my invoice|that invoice|this invoice|the invoice|my subscription)\b",
     r"\b(when will it arrive|where is it|tracking number|tracking|carrier|eta|delivery date|estimated delivery)\b",
     r"\b(what items|what did i order|what is in it|how much was it|total amount|order status|status of it)\b",
-    r"\b(is it delayed|why is it delayed|can i cancel it|change the address|change shipping address)\b",
+    r"\b(is it delayed|why is it delayed|can i cancel it|change the address|change shipping address|due date|copay|doctor|telehealth|seats)\b",
 ]
 
 POLICY_HINT_PATTERNS = [
-    r"\b(return|refund|warranty|care\+|shipping|express|overnight|international|customs|fee|restocking|payment|invoice|password|2fa|privacy|gdpr|ccpa|policy|cancel|exchange|lost package|address)\b"
+    r"\b(return|refund|warranty|care\+|shipping|express|overnight|international|customs|fee|restocking|payment|invoice|password|2fa|privacy|gdpr|ccpa|policy|cancel|exchange|lost package|address|insurance|copay|co-pay|telehealth|reschedule|no-show|hipaa|lab|sla|uptime|credit|prorat|soc 2|net-30|renewal|seat|grace period)\b"
 ]
 
 
@@ -90,10 +91,134 @@ class SupportAgentService:
         )
         parts = [f"Recent customer messages: {turns_preview}."]
         if active_order_id:
-            parts.append(f"Referenced order: {active_order_id}.")
+            parts.append(f"Referenced record: {active_order_id}.")
         if extra_context:
             parts.append(extra_context)
         return " ".join(parts)
+
+    def _build_handoff_draft(
+        self,
+        *,
+        user_text: str,
+        history: list[MessageRecord],
+        active_order_id: str | None,
+        reason: str,
+        industry: str | None = None,
+    ) -> tuple[str, list[Citation]]:
+        """Generate a polite, concise AI draft reply with RAG policy citations for HITL review."""
+        recent_context = " ".join(
+            [m.content.strip() for m in history if m.role == "user"][-2:]
+            + [user_text.strip()]
+        )
+        draft_citations: list[Citation] = []
+        policy_snippet = ""
+        try:
+            search_res = self.rag.search(
+                query=recent_context,
+                top_k=2,
+                industry=industry,
+            )
+            if not search_res.insufficient_evidence and search_res.results:
+                min_score = max(search_res.threshold * 0.75, 0.14)
+                matched = [
+                    c for c in search_res.results if c.score >= min_score
+                ] or [search_res.results[0]]
+                draft_citations = [
+                    Citation(
+                        doc_id=c.doc_id,
+                        filename=c.filename,
+                        chunk_index=c.chunk_index,
+                        char_start=c.char_start,
+                        char_end=c.char_end,
+                        score=c.score,
+                        excerpt=c.excerpt,
+                    )
+                    for c in matched[:2]
+                ]
+                top = matched[0]
+                policy_snippet = (
+                    f"Per our policy ({top.excerpt}) "
+                    f"[{top.filename} #{top.chunk_index}], we will ensure this is handled promptly."
+                )
+        except Exception:
+            draft_citations = []
+
+        ref_clause = f" regarding **{active_order_id}**" if active_order_id else ""
+        lowered_reason = reason.lower()
+        if "fraud" in lowered_reason or "dispute" in lowered_reason:
+            body = (
+                f"Hello, thank you for flagging this urgent concern{ref_clause}. "
+                "I am reviewing your account activity and billing records immediately to protect your account and resolve any unauthorized charges."
+            )
+        elif "timeout" in lowered_reason or "error" in lowered_reason:
+            body = (
+                f"Hello, apologies for the temporary delay looking up{ref_clause or ' your record'}. "
+                "I have manually checked our backend system and am confirming the latest status for you right now."
+            )
+        else:
+            body = (
+                f"Hello, thank you for reaching out{ref_clause}. "
+                "I have reviewed your conversation history and am happy to assist you directly to resolve this as quickly as possible."
+            )
+
+        if policy_snippet:
+            draft = f"{body}\n\n{policy_snippet}\n\nPlease confirm if you would like me to proceed with the next step."
+        else:
+            draft = f"{body}\n\nCould you please confirm any additional details so I can finalize this for you right away?"
+
+        return draft, draft_citations
+
+    @staticmethod
+    def _format_appointment_details(apt: dict[str, Any], message: str) -> str:
+        lowered = message.lower()
+        visit_label = (
+            "Telehealth Video Visit"
+            if apt["visit_type"] == "telehealth"
+            else "In-Person Consultation"
+        )
+        lines = [
+            f"Here are the latest details for appointment **{apt['appointment_id']}** ({apt['patient_name']}):",
+            f"- **Status:** `{apt['status']}`",
+            f"- **Provider & Department:** {apt['doctor_name']} — {apt['department']}",
+            f"- **Visit Type:** {visit_label}",
+            f"- **Scheduled Time:** {apt['scheduled_at']}",
+            f"- **Location:** {apt['location']}",
+            f"- **Insurance & Co-Pay:** {apt['insurance_plan']} (Estimated Co-Pay: ${apt['copay_amount']:.2f})",
+        ]
+        if apt.get("notes"):
+            lines.append(f"- **Clinic Notes:** {apt['notes']}")
+        if "cancel" in lowered or "reschedule" in lowered:
+            lines.append(
+                "\nAppointments cancelled or rescheduled with at least 24 hours notice incur no fee; late cancellations within 24 hours incur a $35 fee."
+            )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_invoice_details(inv: dict[str, Any], message: str) -> str:
+        lowered = message.lower()
+        lines = [
+            f"Here are the latest details for B2B SaaS invoice **{inv['invoice_id']}** ({inv['account_name']}):",
+            f"- **Status:** `{inv['status']}`",
+            f"- **Subscription Plan:** {inv['plan_name']} ({inv['seat_count']} licensed seats)",
+            f"- **Amount Due / Total:** ${inv['amount']:,.2f} {inv['currency']}",
+            f"- **Due Date & Terms:** {inv['due_date']} ({inv['payment_terms']})",
+            f"- **Account Manager:** `{inv['account_manager']}`",
+        ]
+        if inv.get("notes"):
+            lines.append(f"- **Billing Notes:** {inv['notes']}")
+        if "seat" in lowered or "upgrade" in lowered:
+            lines.append(
+                "\nAdditional seats can be added anytime on a pro-rated basis for the remainder of the current billing cycle."
+            )
+        return "\n".join(lines)
+
+    def _format_record_details(self, record: dict[str, Any], message: str) -> str:
+        rtype = record.get("record_type", "order")
+        if rtype == "appointment":
+            return self._format_appointment_details(record, message)
+        if rtype == "invoice":
+            return self._format_invoice_details(record, message)
+        return self._format_order_details(record, message)
 
     @staticmethod
     def _format_order_details(order: dict[str, Any], message: str) -> str:
@@ -206,9 +331,23 @@ class SupportAgentService:
                 active_order_id=target_order,
                 extra_context="Escalated immediately per support handoff policy.",
             )
+            ai_draft_reply, draft_citations = self._build_handoff_draft(
+                user_text=user_text,
+                history=history,
+                active_order_id=target_order,
+                reason=reason,
+                industry=request.industry,
+            )
             handoff_ticket, esc_record = self.tools.escalate_to_human(
                 session.session_id,
-                EscalateToHumanArgs(reason=reason, summary=summary, priority=priority),
+                EscalateToHumanArgs(
+                    reason=reason,
+                    summary=summary,
+                    priority=priority,
+                    ai_draft_reply=ai_draft_reply,
+                    draft_citations=[c.model_dump() for c in draft_citations],
+                    order_ref=target_order,
+                ),
             )
             tool_calls.append(esc_record)
             reply = (
@@ -229,17 +368,25 @@ class SupportAgentService:
             tool_calls.append(order_record)
 
             if order_record.status == "success" and order is not None:
-                self.sessions.update_session_state(
-                    session.session_id, active_order_id=order["order_id"]
+                resolved_record_id = (
+                    order.get("order_id")
+                    or order.get("appointment_id")
+                    or order.get("invoice_id")
+                    or target_order_id
                 )
-                active_order_id = order["order_id"]
-                reply = self._format_order_details(order, user_text)
+                self.sessions.update_session_state(
+                    session.session_id, active_order_id=resolved_record_id
+                )
+                active_order_id = resolved_record_id
+                reply = self._format_record_details(order, user_text)
 
-                # If user also asks a policy question (e.g., return/warranty/cancel/address policy), enrich with cited RAG
+                # If user also asks a policy question (e.g., return/warranty/cancel/address/insurance/SLA policy), enrich with cited RAG
                 if has_policy_question:
                     rag_res, rag_record = self.tools.search_knowledge_base(
                         SearchKnowledgeBaseArgs(
-                            query=user_text, top_k=self.settings.rag_top_k
+                            query=user_text,
+                            top_k=self.settings.rag_top_k,
+                            industry=request.industry,
                         )
                     )
                     tool_calls.append(rag_record)
@@ -249,8 +396,8 @@ class SupportAgentService:
 
             elif order_record.status == "not_found":
                 reply = (
-                    f"I checked our order system for **{target_order_id}**, but no matching order was found "
-                    f"(`ORDER_NOT_FOUND`). Please verify your order number (for example `ORD-1001`) "
+                    f"I checked our system for **{target_order_id}**, but no matching record was found "
+                    f"(`ORDER_NOT_FOUND`). Please verify your reference number (for example `ORD-1001`, `APT-2001`, or `INV-3001`) "
                     "or let me know if you would like me to connect you with a human support agent."
                 )
                 log_status = "order_not_found"
@@ -276,9 +423,23 @@ class SupportAgentService:
                     active_order_id=target_order_id,
                     extra_context=f"lookup_order failed with {err_code}: {public_msg}",
                 )
+                ai_draft_reply, draft_citations = self._build_handoff_draft(
+                    user_text=user_text,
+                    history=history,
+                    active_order_id=target_order_id,
+                    reason=reason,
+                    industry=request.industry,
+                )
                 handoff_ticket, esc_record = self.tools.escalate_to_human(
                     session.session_id,
-                    EscalateToHumanArgs(reason=reason, summary=summary, priority="high"),
+                    EscalateToHumanArgs(
+                        reason=reason,
+                        summary=summary,
+                        priority="high",
+                        ai_draft_reply=ai_draft_reply,
+                        draft_citations=[c.model_dump() for c in draft_citations],
+                        order_ref=target_order_id,
+                    ),
                 )
                 tool_calls.append(esc_record)
                 reply = (
@@ -291,7 +452,11 @@ class SupportAgentService:
         # 3. Knowledge base / RAG self-service Q&A
         else:
             rag_res, rag_record = self.tools.search_knowledge_base(
-                SearchKnowledgeBaseArgs(query=user_text, top_k=self.settings.rag_top_k)
+                SearchKnowledgeBaseArgs(
+                    query=user_text,
+                    top_k=self.settings.rag_top_k,
+                    industry=request.industry,
+                )
             )
             tool_calls.append(rag_record)
             insufficient_evidence = rag_res.insufficient_evidence

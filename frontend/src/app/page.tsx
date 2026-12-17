@@ -6,12 +6,21 @@ import { HeaderBar, type ActiveTab } from "@/components/HeaderBar";
 import { KnowledgeBaseTab } from "@/components/KnowledgeBaseTab";
 import { LogsAndEvalTab } from "@/components/LogsAndEvalTab";
 import { SupportChatTab } from "@/components/SupportChatTab";
+import { SupportInboxTab } from "@/components/SupportInboxTab";
 import { api } from "@/lib/api";
 import { LocaleProvider } from "@/lib/i18n";
-import type { EvalReportResponse, HealthStatus } from "@/types/api";
+import type {
+  EvalReportResponse,
+  HealthStatus,
+  IndustryId,
+  ViewMode,
+} from "@/types/api";
 
 function DashboardShell() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("chat");
+  const [viewMode, setViewMode] = useState<ViewMode>("business");
+  const [industry, setIndustry] = useState<IndustryId>("ecommerce");
+  const [pendingHandoffCount, setPendingHandoffCount] = useState(0);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [evalReport, setEvalReport] = useState<EvalReportResponse | null>(null);
@@ -36,6 +45,15 @@ function DashboardShell() {
       setEvalReport(report);
     } catch {
       // Keep default/previous eval indicator if report is unavailable.
+    }
+  }, []);
+
+  const refreshPendingHandoffs = useCallback(async () => {
+    try {
+      const res = await api.listHandoffs("pending");
+      setPendingHandoffCount(res.pending_count);
+    } catch {
+      // Keep previous count if backend is unreachable.
     }
   }, []);
 
@@ -66,6 +84,15 @@ function DashboardShell() {
       } catch {
         // Keep default eval indicator when report is unavailable.
       }
+
+      try {
+        const handoffs = await api.listHandoffs("pending");
+        if (!cancelled) {
+          setPendingHandoffCount(handoffs.pending_count);
+        }
+      } catch {
+        // Ignore transient handoff fetch errors on boot.
+      }
     };
 
     void loadInitial();
@@ -79,22 +106,44 @@ function DashboardShell() {
       <HeaderBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        industry={industry}
+        onIndustryChange={setIndustry}
+        pendingHandoffCount={pendingHandoffCount}
         health={health}
         healthError={healthError}
         evalReport={evalReport}
         onRefreshHealth={() => {
           void refreshHealth();
           void refreshEvalSummary();
+          void refreshPendingHandoffs();
         }}
         onOpenArchitecture={() => setArchitectureOpen(true)}
       />
 
       <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
         {activeTab === "chat" && (
-          <SupportChatTab onDataChanged={() => void refreshHealth()} />
+          <SupportChatTab
+            viewMode={viewMode}
+            industry={industry}
+            onDataChanged={() => {
+              void refreshHealth();
+              void refreshPendingHandoffs();
+            }}
+          />
+        )}
+        {activeTab === "inbox" && (
+          <SupportInboxTab
+            onPendingCountChange={setPendingHandoffCount}
+            onDataChanged={() => void refreshHealth()}
+          />
         )}
         {activeTab === "kb" && (
-          <KnowledgeBaseTab onDataChanged={() => void refreshHealth()} />
+          <KnowledgeBaseTab
+            industry={industry}
+            onDataChanged={() => void refreshHealth()}
+          />
         )}
         {activeTab === "logs" && <LogsAndEvalTab />}
       </main>

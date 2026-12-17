@@ -1,10 +1,13 @@
 {
-  "generated_at": "2026-12-16T16:24:32.944727+00:00",
+  "generated_at": "2026-12-17T06:53:22.376630+00:00",
+  "dataset_version": "v1.2",
+  "prompt_version": "v2_strict_grounded",
   "llm_provider": "mock",
   "threshold": 0.22,
   "top_k": 3,
   "rerun_command": "cd backend && .\\.venv\\Scripts\\python eval/run_rag_eval.py",
   "overall_status": "PASS",
+  "gate_status": "PASS",
   "thresholds": {
     "min_recall_at_k": 0.9,
     "min_citation_accuracy": 0.9,
@@ -40,6 +43,12 @@
     "avg_top_score_in_scope": 0.3791,
     "avg_top_score_out_of_scope": 0.1258
   },
+  "avg_latency_ms": 13.58,
+  "avg_input_tokens": 247,
+  "avg_output_tokens": 90,
+  "avg_tokens_per_request": 337,
+  "estimated_cost_per_1k_chats_usd": 0.0911,
+  "local_ollama_cost_per_1k_chats_usd": 0.0,
   "cases": [
     {
       "id": "EVAL-01",

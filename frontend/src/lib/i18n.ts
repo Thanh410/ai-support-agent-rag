@@ -10,6 +10,8 @@ import {
   type ReactNode,
 } from "react";
 
+import type { IndustryId } from "@/types/api";
+
 export type Locale = "en" | "vi";
 
 const LOCALE_STORAGE_KEY = "novatech_ui_locale";
@@ -28,8 +30,13 @@ interface Translations {
     brandTitle: string;
     brandBadge: string;
     tabDemo: string;
+    tabInbox: (pendingCount: number) => string;
     tabKb: (docsCount: number | null) => string;
-    tabEval: (recallPct: string) => string;
+    tabEval: string;
+    viewBusiness: string;
+    viewEngineer: string;
+    industryLabel: string;
+    industries: Record<IndustryId, string>;
     testsPill: string;
     recallPill: (recallPct: string) => string;
     architectureBtn: string;
@@ -65,7 +72,10 @@ interface Translations {
     handedOffBadge: string;
     chatTitle: string;
     chatSubtitle: string;
+    chatSubtitleBusiness: string;
     activeOrderPrefix: string;
+    humanAgentLabel: string;
+    humanAgentApprovedBadge: string;
     emptyTitle: string;
     emptyBody: string;
     inspectingBadge: string;
@@ -78,6 +88,7 @@ interface Translations {
     handoffReason: string;
     handoffSummary: string;
     agentThinking: string;
+    inputPlaceholderByIndustry: Record<IndustryId, string>;
     inputPlaceholder: string;
     sendBtn: string;
     xrayTitle: string;
@@ -108,6 +119,34 @@ interface Translations {
     guardrailHandoffTriggered: string;
     guardrailHandoffNotNeeded: string;
     scenarios: GuidedScenarioItem[];
+    scenariosByIndustry: Record<IndustryId, GuidedScenarioItem[]>;
+  };
+  inbox: {
+    queueTitle: string;
+    queueSubtitle: string;
+    tabNeedsReview: (n: number) => string;
+    tabResolved: (n: number) => string;
+    emptyPending: string;
+    emptyResolved: string;
+    refreshBtn: string;
+    detailTitle: string;
+    detailSubtitle: string;
+    selectTicketHint: string;
+    markResolvedBtn: string;
+    markingResolved: string;
+    summaryTitle: string;
+    draftTitle: string;
+    draftSubtitle: string;
+    draftPlaceholder: string;
+    citedSourcesTag: (n: number) => string;
+    approveSendBtn: string;
+    approvingBtn: string;
+    approvedBanner: string;
+    resolvedBanner: string;
+    approvedReplyLabel: string;
+    sessionRefLabel: string;
+    recordRefLabel: string;
+    priorityLabels: Record<string, string>;
   };
   kb: {
     uploadTitle: string;
@@ -155,6 +194,24 @@ interface Translations {
     colRetrieved: string;
     colScore: string;
     colResult: string;
+    compareTitle: string;
+    compareSubtitle: string;
+    baselineCol: string;
+    productionCol: string;
+    deltaCol: string;
+    metricTokens: string;
+    metricCost: string;
+    costFormulaTitle: string;
+    localOllamaFreeNote: string;
+    simulatorTitle: string;
+    simulatorSubtitle: string;
+    btnRunV2: string;
+    btnSimBroken: string;
+    simRunning: string;
+    simPassHeadline: string;
+    simBlockedHeadline: string;
+    simViolationsLabel: string;
+    datasetTitle: (version: string, count: number) => string;
     logsTitle: (count: number) => string;
     logsSubtitle: string;
     allSessions: string;
@@ -167,12 +224,21 @@ interface Translations {
 
 const EN_TRANSLATIONS: Translations = {
   header: {
-    brandTitle: "NovaTech AI Support Agent",
-    brandBadge: "Live Demo · Built by Nguyen Tuan Thanh",
-    tabDemo: "Interactive Demo",
-    tabKb: (n) => `Knowledge Base (${n ?? "…"} Docs)`,
-    tabEval: (pct) => `Eval & Telemetry (${pct})`,
-    testsPill: "44+ Tests",
+    brandTitle: "AI Support & Ops Copilot",
+    brandBadge: "v3 · Built by Nguyen Tuan Thanh",
+    tabDemo: "Customer Chat",
+    tabInbox: (n) => `Support Inbox (${n})`,
+    tabKb: (n) => `Knowledge Base (${n ?? "…"})`,
+    tabEval: "Prompt & Cost Eval",
+    viewBusiness: "Business View",
+    viewEngineer: "Engineer X-Ray",
+    industryLabel: "Industry",
+    industries: {
+      ecommerce: "E-Commerce",
+      healthcare: "Healthcare Clinic",
+      b2b_saas: "B2B SaaS",
+    },
+    testsPill: "60+ Tests",
     recallPill: (pct) => `Recall@3: ${pct}`,
     architectureBtn: "Architecture",
     apiHealthy: "API Healthy",
@@ -248,7 +314,10 @@ const EN_TRANSLATIONS: Translations = {
     handedOffBadge: "Handed Off",
     chatTitle: "Live Customer Chat",
     chatSubtitle: "Click any AI reply to inspect its trace on the right",
-    activeOrderPrefix: "Order",
+    chatSubtitleBusiness: "Clean customer support experience · Switch to Engineer X-Ray to inspect live traces",
+    activeOrderPrefix: "Ref",
+    humanAgentLabel: "Human Support Specialist",
+    humanAgentApprovedBadge: "HITL Approved",
     emptyTitle: "Ready for Live Customer Support",
     emptyBody:
       "Pick one of the 5 guided scenarios on the left or type your own message to watch tool calling, RAG citations, guardrails, and human handoff in real time.",
@@ -262,6 +331,11 @@ const EN_TRANSLATIONS: Translations = {
     handoffReason: "Reason",
     handoffSummary: "Summary",
     agentThinking: "Executing tools, RAG similarity check & guardrails…",
+    inputPlaceholderByIndustry: {
+      ecommerce: "Ask about policies, check order ORD-1001, or request a human agent…",
+      healthcare: "Check appointment APT-2001, ask about clinic insurance or telehealth…",
+      b2b_saas: "Check invoice INV-3001, ask about 99.95% SLA credits or seat proration…",
+    },
     inputPlaceholder:
       "Ask about policies, check order ORD-1001, or request a human agent…",
     sendBtn: "Send",
@@ -338,6 +412,170 @@ const EN_TRANSLATIONS: Translations = {
         accent: "slate",
       },
     ],
+    scenariosByIndustry: {
+      ecommerce: [
+        {
+          id: "order-lookup",
+          title: "Order Lookup",
+          tag: "Tool Calling",
+          description: "Combines SQLite order lookup with return window policy.",
+          prompt:
+            "Check status of order ORD-1001 and remind me of the return window.",
+          accent: "cobalt",
+        },
+        {
+          id: "return-policy",
+          title: "Return Policy Q&A",
+          tag: "RAG + Citations",
+          description: "Retrieves policy chunks with verifiable inline citations.",
+          prompt: "What is the 30-day return and refund policy?",
+          accent: "indigo",
+        },
+        {
+          id: "oos-guardrail",
+          title: "Out-of-Scope Guardrail",
+          tag: "No Hallucination",
+          description: "Scores below 0.22 threshold and triggers safe refusal.",
+          prompt: "What is the weather in Tokyo today?",
+          accent: "amber",
+        },
+        {
+          id: "human-handoff",
+          title: "Human Handoff",
+          tag: "Support Inbox",
+          description: "Opens HND-* ticket + AI draft reply in Support Inbox.",
+          prompt:
+            "My package arrived damaged, please connect me to a human agent.",
+          accent: "rose",
+        },
+        {
+          id: "missing-order",
+          title: "Upstream Fault Isolation",
+          tag: "Error Handling",
+          description: "Exercises fault isolation & sanitized auto-handoff.",
+          prompt: "Where is order ORD-9999?",
+          accent: "slate",
+        },
+      ],
+      healthcare: [
+        {
+          id: "hc-apt-lookup",
+          title: "Appointment Lookup",
+          tag: "Tool Calling",
+          description: "Retrieves patient appointment APT-2001 & check-in notes.",
+          prompt: "Check appointment APT-2001 and what I need to bring.",
+          accent: "cobalt",
+        },
+        {
+          id: "hc-insurance-policy",
+          title: "Insurance & Co-Pay Policy",
+          tag: "RAG + Citations",
+          description: "Cites accepted health insurance plans and co-pay rules.",
+          prompt: "Which health insurance plans does NovaCare Clinic accept and what is the co-pay?",
+          accent: "indigo",
+        },
+        {
+          id: "hc-cancellation-fee",
+          title: "Cancellation & Telehealth",
+          tag: "Clinic Policy",
+          description: "Verifies 24-hour cancellation notice and telehealth link timing.",
+          prompt: "Check appointment APT-2002 and tell me the 24-hour cancellation fee.",
+          accent: "slate",
+        },
+        {
+          id: "hc-oos-guardrail",
+          title: "Out-of-Scope Guardrail",
+          tag: "No Hallucination",
+          description: "Refuses unrelated questions safely without fabricating advice.",
+          prompt: "What is the recipe for cooking French onion soup?",
+          accent: "amber",
+        },
+        {
+          id: "hc-human-handoff",
+          title: "Escalate to Clinic Staff",
+          tag: "Support Inbox",
+          description: "Creates HITL ticket with AI draft reply for clinic desk.",
+          prompt: "I have a billing dispute on my clinic co-pay, please transfer me to a human representative.",
+          accent: "rose",
+        },
+      ],
+      b2b_saas: [
+        {
+          id: "saas-inv-lookup",
+          title: "Enterprise Invoice Lookup",
+          tag: "Tool Calling",
+          description: "Checks overdue invoice INV-3001 & grace period status.",
+          prompt: "Check invoice INV-3001 and explain the overdue grace period.",
+          accent: "cobalt",
+        },
+        {
+          id: "saas-sla-credits",
+          title: "99.95% SLA & Credits",
+          tag: "RAG + Citations",
+          description: "Cites uptime SLA targets, P1 response, and credit tiers.",
+          prompt: "What is the Enterprise uptime SLA guarantee and service credit tier?",
+          accent: "indigo",
+        },
+        {
+          id: "saas-seat-proration",
+          title: "Seat Upgrades & Proration",
+          tag: "Billing Policy",
+          description: "Checks paid invoice INV-3002 and mid-cycle seat billing.",
+          prompt: "Check invoice INV-3002 and explain how pro-rated seat upgrades work.",
+          accent: "slate",
+        },
+        {
+          id: "saas-oos-guardrail",
+          title: "Out-of-Scope Guardrail",
+          tag: "No Hallucination",
+          description: "Blocks off-topic queries below 0.22 grounding threshold.",
+          prompt: "Who won the 2022 FIFA World Cup final?",
+          accent: "amber",
+        },
+        {
+          id: "saas-human-handoff",
+          title: "Escalate to Account Manager",
+          tag: "Support Inbox",
+          description: "Routes enterprise billing escalation with AI draft reply.",
+          prompt: "We have a billing dispute on INV-3001 and need to talk to a human billing manager.",
+          accent: "rose",
+        },
+      ],
+    },
+  },
+  inbox: {
+    queueTitle: "Escalated Handoff Queue",
+    queueSubtitle: "Human-in-the-Loop review desk for AI escalations",
+    tabNeedsReview: (n) => `Needs Review (${n})`,
+    tabResolved: (n) => `Resolved (${n})`,
+    emptyPending:
+      "No pending handoff tickets. Trigger a Human Handoff scenario in Customer Chat to populate the queue.",
+    emptyResolved: "No resolved tickets yet.",
+    refreshBtn: "Refresh",
+    detailTitle: "Ticket Detail & AI Draft Copilot",
+    detailSubtitle: "Review AI summary, edit draft reply, and publish straight to customer chat",
+    selectTicketHint: "Select an escalated ticket on the left to inspect its AI summary and draft reply.",
+    markResolvedBtn: "Mark Resolved",
+    markingResolved: "Resolving…",
+    summaryTitle: "AI Conversation Summary",
+    draftTitle: "AI Draft Reply (Human-in-the-Loop)",
+    draftSubtitle: "Edit the AI-generated draft below before approving and sending to the customer session.",
+    draftPlaceholder: "Write or refine the specialist reply…",
+    citedSourcesTag: (n) => `${n} cited ${n === 1 ? "source" : "sources"}`,
+    approveSendBtn: "Approve & Send Reply",
+    approvingBtn: "Sending…",
+    approvedBanner: "Reply approved & sent directly to the customer chat session!",
+    resolvedBanner: "Ticket marked as resolved.",
+    approvedReplyLabel: "Sent Specialist Reply",
+    sessionRefLabel: "Session",
+    recordRefLabel: "Ref",
+    priorityLabels: {
+      urgent: "URGENT",
+      high: "HIGH",
+      medium: "MEDIUM",
+      normal: "MEDIUM",
+      low: "LOW",
+    },
   },
   kb: {
     uploadTitle: "Ingest Knowledge Document",
@@ -390,7 +628,27 @@ const EN_TRANSLATIONS: Translations = {
     colRetrieved: "Top Retrieved",
     colScore: "Score",
     colResult: "Result",
-    logsTitle: (n) => `Real-Time Request & Session Telemetry (${n})`,
+    compareTitle: "Prompt Version Comparison: v1 Baseline vs v2 Strict Grounded",
+    compareSubtitle:
+      "Measured on versioned dataset v1.2 (15 cases) comparing legacy unoptimized prompt against strict-grounded production.",
+    baselineCol: "v1 Baseline",
+    productionCol: "v2 Strict Grounded",
+    deltaCol: "Delta",
+    metricTokens: "Avg Tokens / Request",
+    metricCost: "Est. Cost / 1K Chats (gpt-4o-mini)",
+    costFormulaTitle: "Transparent Cost Observatory & Pricing Table",
+    localOllamaFreeNote: "$0.00 on Local Ollama",
+    simulatorTitle: "Regression Guardrail Simulator (Live API)",
+    simulatorSubtitle:
+      "Execute real dataset v1.2 evaluation via POST /api/eval/simulate to prove CI/CD blocks broken prompt regressions.",
+    btnRunV2: "Run Eval Suite (v2)",
+    btnSimBroken: "Simulate Bad Prompt (v2-broken)",
+    simRunning: "Evaluating 15 cases…",
+    simPassHeadline: "PASS — All gates ≥ 90%",
+    simBlockedHeadline: "REGRESSION DETECTED · Deployment Blocked",
+    simViolationsLabel: "Gate Violations Detected",
+    datasetTitle: (ver, n) => `Versioned Dataset Cases (${ver} · ${n} Cases)`,
+    logsTitle: (n) => `Live Request Telemetry Logs (${n})`,
     logsSubtitle:
       "Structured per-request trace of tool executions, sanitized error codes, handoff tickets, and end-to-end latency.",
     allSessions: "All sessions",
@@ -404,12 +662,21 @@ const EN_TRANSLATIONS: Translations = {
 
 const VI_TRANSLATIONS: Translations = {
   header: {
-    brandTitle: "NovaTech AI Support Agent",
-    brandBadge: "Live Demo · Xây dựng bởi Nguyen Tuan Thanh",
-    tabDemo: "Demo tương tác",
-    tabKb: (n) => `Kho tri thức (${n ?? "…"} tài liệu)`,
-    tabEval: (pct) => `Đánh giá & Telemetry (${pct})`,
-    testsPill: "44+ Tests",
+    brandTitle: "AI Support & Ops Copilot",
+    brandBadge: "v3 · Xây dựng bởi Nguyen Tuan Thanh",
+    tabDemo: "Chat Khách hàng",
+    tabInbox: (n) => `Hộp thư CSKH (${n})`,
+    tabKb: (n) => `Kho tri thức (${n ?? "…"})`,
+    tabEval: "Prompt & Chi phí Eval",
+    viewBusiness: "Góc nhìn Kinh doanh",
+    viewEngineer: "Engineer X-Ray",
+    industryLabel: "Ngành",
+    industries: {
+      ecommerce: "E-Commerce",
+      healthcare: "Phòng khám Y tế",
+      b2b_saas: "B2B SaaS",
+    },
+    testsPill: "60+ Tests",
     recallPill: (pct) => `Recall@3: ${pct}`,
     architectureBtn: "Kiến trúc",
     apiHealthy: "API Sẵn sàng",
@@ -485,7 +752,10 @@ const VI_TRANSLATIONS: Translations = {
     handedOffBadge: "Đã chuyển NV",
     chatTitle: "Khung chat CSKH trực tiếp",
     chatSubtitle: "Bấm vào bất kỳ câu trả lời AI nào để xem X-Ray Trace bên phải",
-    activeOrderPrefix: "Đơn",
+    chatSubtitleBusiness: "Trải nghiệm CSKH gọn gàng · Chuyển sang Engineer X-Ray để soi dấu vết kỹ thuật",
+    activeOrderPrefix: "Mã",
+    humanAgentLabel: "Chuyên viên Hỗ trợ",
+    humanAgentApprovedBadge: "Đã duyệt HITL",
     emptyTitle: "Sẵn sàng hỗ trợ khách hàng trực tiếp",
     emptyBody:
       "Chọn 1 trong 5 kịch bản bên trái hoặc nhập câu hỏi bất kỳ để quan sát tool calling, trích dẫn RAG, guardrails và human handoff theo thời gian thực.",
@@ -499,6 +769,11 @@ const VI_TRANSLATIONS: Translations = {
     handoffReason: "Lý do",
     handoffSummary: "Tóm tắt",
     agentThinking: "Đang chạy tool, chấm điểm RAG & kiểm tra guardrails…",
+    inputPlaceholderByIndustry: {
+      ecommerce: "Hỏi chính sách, tra đơn ORD-1001, hoặc yêu cầu gặp nhân viên…",
+      healthcare: "Tra lịch khám APT-2001, hỏi bảo hiểm y tế hoặc khám từ xa…",
+      b2b_saas: "Tra hóa đơn INV-3001, hỏi SLA 99.95% hoặc tính phí thêm seat…",
+    },
     inputPlaceholder:
       "Hỏi về chính sách, tra đơn ORD-1001, hoặc yêu cầu gặp nhân viên…",
     sendBtn: "Gửi",
@@ -575,6 +850,170 @@ const VI_TRANSLATIONS: Translations = {
         accent: "slate",
       },
     ],
+    scenariosByIndustry: {
+      ecommerce: [
+        {
+          id: "order-lookup",
+          title: "Tra cứu đơn hàng",
+          tag: "Tool Calling",
+          description: "Kết hợp tra cứu đơn SQLite và chính sách đổi trả.",
+          prompt:
+            "Check status of order ORD-1001 and remind me of the return window.",
+          accent: "cobalt",
+        },
+        {
+          id: "return-policy",
+          title: "Hỏi đáp chính sách đổi trả",
+          tag: "RAG + Citations",
+          description: "Truy xuất tài liệu chính sách kèm trích dẫn kiểm chứng.",
+          prompt: "What is the 30-day return and refund policy?",
+          accent: "indigo",
+        },
+        {
+          id: "oos-guardrail",
+          title: "Chặn câu hỏi ngoài phạm vi",
+          tag: "No Hallucination",
+          description: "Điểm dưới ngưỡng 0.22, kích hoạt từ chối an toàn.",
+          prompt: "What is the weather in Tokyo today?",
+          accent: "amber",
+        },
+        {
+          id: "human-handoff",
+          title: "Chuyển nhân viên (HITL)",
+          tag: "Hộp thư CSKH",
+          description: "Tạo ticket HND-* kèm AI Draft Reply trong Hộp thư CSKH.",
+          prompt:
+            "My package arrived damaged, please connect me to a human agent.",
+          accent: "rose",
+        },
+        {
+          id: "missing-order",
+          title: "Cô lập lỗi dịch vụ đơn hàng",
+          tag: "Error Handling",
+          description: "Kiểm thử cô lập lỗi upstream, làm sạch lỗi & handoff.",
+          prompt: "Where is order ORD-9999?",
+          accent: "slate",
+        },
+      ],
+      healthcare: [
+        {
+          id: "hc-apt-lookup",
+          title: "Tra cứu lịch khám bệnh",
+          tag: "Tool Calling",
+          description: "Tra lịch hẹn APT-2001, bác sĩ phụ trách & hướng dẫn check-in.",
+          prompt: "Check appointment APT-2001 and what I need to bring.",
+          accent: "cobalt",
+        },
+        {
+          id: "hc-insurance-policy",
+          title: "Bảo hiểm & Đồng chi trả",
+          tag: "RAG + Citations",
+          description: "Trích dẫn danh sách bảo hiểm chấp nhận & mức co-pay.",
+          prompt: "Which health insurance plans does NovaCare Clinic accept and what is the co-pay?",
+          accent: "indigo",
+        },
+        {
+          id: "hc-cancellation-fee",
+          title: "Hủy lịch 24h & Telehealth",
+          tag: "Chính sách khám",
+          description: "Tra lịch APT-2002 kèm quy định phí hủy trễ $35.",
+          prompt: "Check appointment APT-2002 and tell me the 24-hour cancellation fee.",
+          accent: "slate",
+        },
+        {
+          id: "hc-oos-guardrail",
+          title: "Chặn câu hỏi ngoài phạm vi",
+          tag: "No Hallucination",
+          description: "Từ chối an toàn câu hỏi ngoài kho tri thức phòng khám.",
+          prompt: "What is the recipe for cooking French onion soup?",
+          accent: "amber",
+        },
+        {
+          id: "hc-human-handoff",
+          title: "Chuyển điều phối phòng khám",
+          tag: "Hộp thư CSKH",
+          description: "Tạo ticket HITL + bản nháp trả lời AI cho lễ tân y tế.",
+          prompt: "I have a billing dispute on my clinic co-pay, please transfer me to a human representative.",
+          accent: "rose",
+        },
+      ],
+      b2b_saas: [
+        {
+          id: "saas-inv-lookup",
+          title: "Tra cứu hóa đơn Enterprise",
+          tag: "Tool Calling",
+          description: "Kiểm tra hóa đơn quá hạn INV-3001 & thời gian ân hạn.",
+          prompt: "Check invoice INV-3001 and explain the overdue grace period.",
+          accent: "cobalt",
+        },
+        {
+          id: "saas-sla-credits",
+          title: "Cam kết SLA 99.95% & Credit",
+          tag: "RAG + Citations",
+          description: "Trích dẫn SLA uptime, phản hồi P1 và mức hoàn credit.",
+          prompt: "What is the Enterprise uptime SLA guarantee and service credit tier?",
+          accent: "indigo",
+        },
+        {
+          id: "saas-seat-proration",
+          title: "Nâng cấp Seat & Proration",
+          tag: "Chính sách cước",
+          description: "Tra hóa đơn INV-3002 & quy tắc tính phí thêm user giữa kỳ.",
+          prompt: "Check invoice INV-3002 and explain how pro-rated seat upgrades work.",
+          accent: "slate",
+        },
+        {
+          id: "saas-oos-guardrail",
+          title: "Chặn câu hỏi ngoài phạm vi",
+          tag: "No Hallucination",
+          description: "Từ chối câu hỏi ngoài tài liệu SaaS dưới ngưỡng 0.22.",
+          prompt: "Who won the 2022 FIFA World Cup final?",
+          accent: "amber",
+        },
+        {
+          id: "saas-human-handoff",
+          title: "Chuyển Account Manager",
+          tag: "Hộp thư CSKH",
+          description: "Mở ticket tranh chấp hóa đơn kèm AI Draft Reply.",
+          prompt: "We have a billing dispute on INV-3001 and need to talk to a human billing manager.",
+          accent: "rose",
+        },
+      ],
+    },
+  },
+  inbox: {
+    queueTitle: "Hàng đợi Chuyển nhân viên",
+    queueSubtitle: "Bàn duyệt Human-in-the-Loop cho các ca AI chuyển tiếp",
+    tabNeedsReview: (n) => `Cần duyệt (${n})`,
+    tabResolved: (n) => `Đã xử lý (${n})`,
+    emptyPending:
+      "Chưa có ticket chờ duyệt. Hãy chạy kịch bản Chuyển nhân viên trong tab Chat Khách hàng.",
+    emptyResolved: "Chưa có ticket nào được xử lý.",
+    refreshBtn: "Làm mới",
+    detailTitle: "Chi tiết Ticket & AI Draft Copilot",
+    detailSubtitle: "Xem tóm tắt AI, chỉnh sửa câu trả lời nháp và gửi thẳng vào phiên chat khách",
+    selectTicketHint: "Chọn một ticket bên trái để xem tóm tắt hội thoại và bản nháp AI.",
+    markResolvedBtn: "Đánh dấu Đã xử lý",
+    markingResolved: "Đang xử lý…",
+    summaryTitle: "Tóm tắt Hội thoại từ AI",
+    draftTitle: "Bản nháp Trả lời AI (Human-in-the-Loop)",
+    draftSubtitle: "Chỉnh sửa nội dung bên dưới rồi bấm Duyệt & Gửi để đẩy thẳng vào khung chat khách hàng.",
+    draftPlaceholder: "Nhập hoặc chỉnh sửa phản hồi của chuyên viên…",
+    citedSourcesTag: (n) => `${n} nguồn trích dẫn`,
+    approveSendBtn: "Duyệt & Gửi phản hồi",
+    approvingBtn: "Đang gửi…",
+    approvedBanner: "Đã duyệt và gửi phản hồi trực tiếp vào phiên chat của khách hàng!",
+    resolvedBanner: "Đã đánh dấu ticket hoàn tất.",
+    approvedReplyLabel: "Phản hồi Chuyên viên đã gửi",
+    sessionRefLabel: "Phiên",
+    recordRefLabel: "Mã",
+    priorityLabels: {
+      urgent: "KHẨN CẤP",
+      high: "CAO",
+      medium: "TRUNG BÌNH",
+      normal: "TRUNG BÌNH",
+      low: "THẤP",
+    },
   },
   kb: {
     uploadTitle: "Nạp tài liệu kho tri thức",
@@ -627,7 +1066,27 @@ const VI_TRANSLATIONS: Translations = {
     colRetrieved: "Truy xuất top-1",
     colScore: "Điểm",
     colResult: "Kết quả",
-    logsTitle: (n) => `Log yêu cầu & Telemetry theo thời gian thực (${n})`,
+    compareTitle: "So sánh Phiên bản Prompt: v1 Baseline vs v2 Strict Grounded",
+    compareSubtitle:
+      "Đo trên bộ dữ liệu phiên bản v1.2 (15 tình huống) so sánh prompt cũ chưa tối ưu với bản production strict-grounded.",
+    baselineCol: "v1 Baseline",
+    productionCol: "v2 Strict Grounded",
+    deltaCol: "Cải thiện",
+    metricTokens: "Số Token TB / Request",
+    metricCost: "Chi phí ước tính / 1K Chat (gpt-4o-mini)",
+    costFormulaTitle: "Công thức Chi phí Minh bạch & Bảng giá tham chiếu",
+    localOllamaFreeNote: "$0.00 trên Local Ollama",
+    simulatorTitle: "Trình mô phỏng Regression Guardrail (Live API)",
+    simulatorSubtitle:
+      "Chạy đánh giá thật trên bộ dataset v1.2 qua POST /api/eval/simulate để chứng minh CI/CD chặn prompt lỗi.",
+    btnRunV2: "Chạy bộ Eval (v2)",
+    btnSimBroken: "Mô phỏng Prompt lỗi (v2-broken)",
+    simRunning: "Đang chạy đánh giá 15 tình huống…",
+    simPassHeadline: "PASS — Toàn bộ cổng kiểm định ≥ 90%",
+    simBlockedHeadline: "PHÁT HIỆN REGRESSION · Đã chặn Deploy",
+    simViolationsLabel: "Các vi phạm ngưỡng kiểm định",
+    datasetTitle: (ver, n) => `Bộ dữ liệu Đánh giá (${ver} · ${n} Tình huống)`,
+    logsTitle: (n) => `Log Request Trực tiếp (${n})`,
     logsSubtitle:
       "Dấu vết chi tiết từng request: tool đã chạy, mã lỗi đã làm sạch, ticket handoff và độ trễ xử lý.",
     allSessions: "Tất cả phiên",

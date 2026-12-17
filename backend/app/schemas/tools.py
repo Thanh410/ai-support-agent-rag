@@ -22,12 +22,18 @@ class SearchKnowledgeBaseArgs(BaseModel):
         description="Natural language query to search policy and FAQ documents",
     )
     top_k: int = Field(default=3, ge=1, le=10)
+    industry: str | None = None
 
 
 class EscalateToHumanArgs(BaseModel):
     reason: str = Field(..., min_length=3, max_length=240)
     summary: str = Field(..., min_length=5, max_length=2000)
-    priority: Literal["normal", "high", "urgent"] = Field(default="normal")
+    priority: Literal["low", "medium", "normal", "high", "urgent"] = Field(
+        default="medium"
+    )
+    ai_draft_reply: str = ""
+    draft_citations: list[dict[str, Any]] = Field(default_factory=list)
+    order_ref: str | None = None
 
 
 class ToolCallRecord(BaseModel):

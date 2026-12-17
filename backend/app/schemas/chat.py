@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.documents import Citation
 from app.schemas.tools import ToolCallRecord
@@ -12,13 +14,39 @@ class HandoffTicket(BaseModel):
     reason: str
     summary: str
     status: str = "open"
-    priority: str = "normal"
+    priority: str = "medium"
+    ai_draft_reply: str = ""
+    draft_citations: list[Citation] = Field(default_factory=list)
+    approved_reply: str | None = None
+    resolved_at: str | None = None
+    order_ref: str | None = None
+    session_title: str | None = None
     created_at: str
+
+
+class HandoffListResponse(BaseModel):
+    tickets: list[HandoffTicket]
+    total: int
+    pending_count: int
+    resolved_count: int
+
+
+class HandoffApproveRequest(BaseModel):
+    reply_text: str = Field(..., min_length=1, max_length=6000)
+
+    @field_validator("reply_text")
+    @classmethod
+    def validate_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reply_text must not be empty or whitespace only.")
+        return cleaned
 
 
 class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
     message: str = Field(..., min_length=1, max_length=4000)
+    industry: Literal["ecommerce", "healthcare", "b2b_saas"] | None = None
 
 
 class ChatResponse(BaseModel):

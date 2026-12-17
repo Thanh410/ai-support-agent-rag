@@ -13,36 +13,47 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { DocumentInfo, SearchResponse } from "@/types/api";
+import type { DocumentInfo, IndustryId, SearchResponse } from "@/types/api";
 
 interface KnowledgeBaseTabProps {
+  industry: IndustryId;
   onDataChanged: () => void;
 }
 
-export function KnowledgeBaseTab({ onDataChanged }: KnowledgeBaseTabProps) {
+const DEFAULT_QUERY_BY_INDUSTRY: Record<IndustryId, string> = {
+  ecommerce: "What is the 30-day return and refund policy?",
+  healthcare: "Which health insurance plans does NovaCare Clinic accept and what is the co-pay?",
+  b2b_saas: "What is the Enterprise uptime SLA guarantee and service credit tier?",
+};
+
+export function KnowledgeBaseTab({
+  industry,
+  onDataChanged,
+}: KnowledgeBaseTabProps) {
   const { t } = useI18n();
 
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [totalChunks, setTotalChunks] = useState(0);
   const [loadingDocs, setLoadingDocs] = useState(true);
+  const [showAllIndustries, setShowAllIndustries] = useState(false);
 
   const [uploading, setUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [query, setQuery] = useState(
-    "What is the 30-day return and refund policy?"
-  );
+  const [query, setQuery] = useState(DEFAULT_QUERY_BY_INDUSTRY[industry]);
   const [topK, setTopK] = useState(3);
   const [searching, setSearching] = useState(false);
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
+  const activeScope: IndustryId | "all" = showAllIndustries ? "all" : industry;
+
   const loadDocuments = useCallback(async () => {
     try {
       setLoadingDocs(true);
-      const res = await api.listDocuments();
+      const res = await api.listDocuments(activeScope);
       setDocuments(res.documents);
       setTotalChunks(res.total_chunks);
     } catch (err) {
@@ -52,14 +63,22 @@ export function KnowledgeBaseTab({ onDataChanged }: KnowledgeBaseTabProps) {
     } finally {
       setLoadingDocs(false);
     }
-  }, []);
+  }, [activeScope]);
+
+  useEffect(() => {
+    // Industry changes intentionally reset the search form and result together.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setQuery(DEFAULT_QUERY_BY_INDUSTRY[industry]);
+    setSearchResult(null);
+  }, [industry]);
 
   useEffect(() => {
     let cancelled = false;
 
     const fetchInitialDocs = async () => {
       try {
-        const res = await api.listDocuments();
+        setLoadingDocs(true);
+        const res = await api.listDocuments(activeScope);
         if (!cancelled) {
           setDocuments(res.documents);
           setTotalChunks(res.total_chunks);
@@ -81,7 +100,7 @@ export function KnowledgeBaseTab({ onDataChanged }: KnowledgeBaseTabProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeScope]);
 
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
@@ -89,7 +108,7 @@ export function KnowledgeBaseTab({ onDataChanged }: KnowledgeBaseTabProps) {
     setUploadError(null);
     setUploading(true);
     try {
-      const res = await api.uploadDocument(file);
+      const res = await api.uploadDocument(file, industry);
       setUploadSuccess(res.message);
       await loadDocuments();
       onDataChanged();
@@ -109,7 +128,7 @@ export function KnowledgeBaseTab({ onDataChanged }: KnowledgeBaseTabProps) {
     setSearchError(null);
     setSearching(true);
     try {
-      const res = await api.searchDocuments(query.trim(), topK);
+      const res = await api.searchDocuments(query.trim(), topK, activeScope);
       setSearchResult(res);
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Search failed");
@@ -185,13 +204,24 @@ export function KnowledgeBaseTab({ onDataChanged }: KnowledgeBaseTabProps) {
 
         {/* Indexed Documents List */}
         <section className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#0F172A]">
               {t.kb.indexedTitle(documents.length)}
             </h2>
-            <span className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#2563EB]">
-              {t.kb.totalChunks(totalChunks)}
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAllIndustries((prev) => !prev)}
+                className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#475569] transition hover:border-[#CBD5E1]"
+              >
+                {showAllIndustries
+                  ? "Scope: ALL"
+                  : `Scope: ${t.header.industries[industry]}`}
+              </button>
+              <span className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#2563EB]">
+                {t.kb.totalChunks(totalChunks)}
+              </span>
+            </div>
           </div>
 
           <div className="mt-3 space-y-2">

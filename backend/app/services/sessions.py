@@ -1,19 +1,23 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 
 from app.db import Database, utc_now_iso
-from app.schemas.chat import HandoffTicket
+from app.schemas.chat import HandoffListResponse, HandoffTicket
 from app.schemas.documents import Citation
 from app.schemas.logs import RequestLogEntry, RequestLogListResponse
 from app.schemas.sessions import (
+    HandoffActionResponse,
     MessageRecord,
     SessionDetailResponse,
     SessionListResponse,
     SessionSummary,
 )
 from app.schemas.tools import ToolCallRecord
+
+logger = logging.getLogger("support_agent.handoffs")
 
 
 class SessionAccessDeniedError(Exception):
@@ -22,6 +26,10 @@ class SessionAccessDeniedError(Exception):
 
 class SessionNotFoundError(Exception):
     """Raised when a referenced session does not exist."""
+
+
+class HandoffNotFoundError(Exception):
+    """Raised when a referenced handoff ticket does not exist."""
 
 
 class SessionService:
@@ -180,20 +188,40 @@ class SessionService:
             )
             for m in msg_rows
         ]
-        tickets = [
-            HandoffTicket(
-                ticket_id=t["ticket_id"],
-                session_id=t["session_id"],
-                reason=t["reason"],
-                summary=t["summary"],
-                status=t["status"],
-                priority=t["priority"],
-                created_at=t["created_at"],
-            )
-            for t in ticket_rows
-        ]
+        tickets = [self._row_to_handoff_ticket(t, row) for t in ticket_rows]
         return SessionDetailResponse(
             session=summary, messages=messages, handoff_tickets=tickets
+        )
+
+    @staticmethod
+    def _row_to_handoff_ticket(row, session_row=None) -> HandoffTicket:
+        raw_cites = row["draft_citations_json"] if "draft_citations_json" in row.keys() else "[]"
+        try:
+            parsed_cites = [Citation(**c) for c in json.loads(raw_cites or "[]")]
+        except Exception:
+            parsed_cites = []
+        order_ref = row["order_ref"] if "order_ref" in row.keys() else None
+        if not order_ref and session_row is not None and "active_order_id" in session_row.keys():
+            order_ref = session_row["active_order_id"]
+        session_title = None
+        if "session_title" in row.keys():
+            session_title = row["session_title"]
+        elif session_row is not None and "title" in session_row.keys():
+            session_title = session_row["title"]
+        return HandoffTicket(
+            ticket_id=row["ticket_id"],
+            session_id=row["session_id"],
+            reason=row["reason"],
+            summary=row["summary"],
+            status=row["status"],
+            priority=row["priority"],
+            ai_draft_reply=row["ai_draft_reply"] if "ai_draft_reply" in row.keys() else "",
+            draft_citations=parsed_cites,
+            approved_reply=row["approved_reply"] if "approved_reply" in row.keys() else None,
+            resolved_at=row["resolved_at"] if "resolved_at" in row.keys() else None,
+            order_ref=order_ref,
+            session_title=session_title,
+            created_at=row["created_at"],
         )
 
     def update_session_state(
@@ -287,18 +315,43 @@ class SessionService:
         session_id: str,
         reason: str,
         summary: str,
-        priority: str = "normal",
+        priority: str = "medium",
+        *,
+        ai_draft_reply: str = "",
+        draft_citations: list[Citation] | None = None,
+        order_ref: str | None = None,
     ) -> HandoffTicket:
         ticket_id = f"HND-{uuid.uuid4().hex[:6].upper()}"
         now = utc_now_iso()
+        cites_list = draft_citations or []
         with self.db.connection() as conn:
+            sess_row = conn.execute(
+                "SELECT title, active_order_id FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            resolved_order_ref = order_ref or (
+                sess_row["active_order_id"] if sess_row is not None else None
+            )
+            session_title = sess_row["title"] if sess_row is not None else None
             conn.execute(
                 """
                 INSERT INTO handoff_tickets (
-                    ticket_id, session_id, reason, summary, status, priority, created_at
-                ) VALUES (?, ?, ?, ?, 'open', ?, ?)
+                    ticket_id, session_id, reason, summary, status, priority,
+                    ai_draft_reply, draft_citations_json, approved_reply,
+                    resolved_at, order_ref, created_at
+                ) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, NULL, NULL, ?, ?)
                 """,
-                (ticket_id, session_id, reason, summary, priority, now),
+                (
+                    ticket_id,
+                    session_id,
+                    reason,
+                    summary,
+                    priority,
+                    ai_draft_reply,
+                    json.dumps([c.model_dump() for c in cites_list]),
+                    resolved_order_ref,
+                    now,
+                ),
             )
             conn.execute(
                 "UPDATE sessions SET status = 'handed_off', updated_at = ? WHERE session_id = ?",
@@ -312,7 +365,254 @@ class SessionService:
             summary=summary,
             status="open",
             priority=priority,
+            ai_draft_reply=ai_draft_reply,
+            draft_citations=cites_list,
+            approved_reply=None,
+            resolved_at=None,
+            order_ref=resolved_order_ref,
+            session_title=session_title,
             created_at=now,
+        )
+
+    def list_handoffs(
+        self, *, owner_id: str, status: str | None = None
+    ) -> HandoffListResponse:
+        with self.db.connection() as conn:
+            pending_count = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM handoff_tickets ht
+                JOIN sessions s ON s.session_id = ht.session_id
+                WHERE s.owner_id = ? AND ht.status IN ('open', 'pending')
+                """,
+                (owner_id,),
+            ).fetchone()[0]
+            resolved_count = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM handoff_tickets ht
+                JOIN sessions s ON s.session_id = ht.session_id
+                WHERE s.owner_id = ? AND ht.status = 'resolved'
+                """,
+                (owner_id,),
+            ).fetchone()[0]
+
+            normalized_status = (status or "").strip().lower()
+            if normalized_status in {"pending", "open"}:
+                rows = conn.execute(
+                    """
+                    SELECT ht.*, s.title AS session_title, s.active_order_id AS session_active_order_id
+                    FROM handoff_tickets ht
+                    JOIN sessions s ON s.session_id = ht.session_id
+                    WHERE s.owner_id = ? AND ht.status IN ('open', 'pending')
+                    ORDER BY ht.created_at DESC, ht.rowid DESC
+                    """,
+                    (owner_id,),
+                ).fetchall()
+            elif normalized_status == "resolved":
+                rows = conn.execute(
+                    """
+                    SELECT ht.*, s.title AS session_title, s.active_order_id AS session_active_order_id
+                    FROM handoff_tickets ht
+                    JOIN sessions s ON s.session_id = ht.session_id
+                    WHERE s.owner_id = ? AND ht.status = 'resolved'
+                    ORDER BY ht.resolved_at DESC, ht.created_at DESC
+                    """,
+                    (owner_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT ht.*, s.title AS session_title, s.active_order_id AS session_active_order_id
+                    FROM handoff_tickets ht
+                    JOIN sessions s ON s.session_id = ht.session_id
+                    WHERE s.owner_id = ?
+                    ORDER BY ht.created_at DESC, ht.rowid DESC
+                    """,
+                    (owner_id,),
+                ).fetchall()
+
+        tickets: list[HandoffTicket] = []
+        for r in rows:
+            ticket = self._row_to_handoff_ticket(r)
+            if not ticket.order_ref and r["session_active_order_id"]:
+                ticket.order_ref = r["session_active_order_id"]
+            tickets.append(ticket)
+
+        return HandoffListResponse(
+            tickets=tickets,
+            total=len(tickets),
+            pending_count=int(pending_count),
+            resolved_count=int(resolved_count),
+        )
+
+    def approve_handoff_ticket(
+        self, *, ticket_id: str, reply_text: str, owner_id: str
+    ) -> HandoffActionResponse:
+        cleaned_reply = reply_text.strip()
+        if not cleaned_reply:
+            raise ValueError("reply_text must not be empty.")
+
+        now = utc_now_iso()
+        request_id = f"req_{uuid.uuid4().hex[:12]}"
+
+        with self.db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT ht.*, s.owner_id AS session_owner_id, s.title AS session_title,
+                       s.active_order_id AS session_active_order_id
+                FROM handoff_tickets ht
+                JOIN sessions s ON s.session_id = ht.session_id
+                WHERE ht.ticket_id = ?
+                """,
+                (ticket_id,),
+            ).fetchone()
+            if row is None:
+                raise HandoffNotFoundError(f"Handoff ticket '{ticket_id}' not found.")
+            if row["session_owner_id"] != owner_id:
+                raise SessionAccessDeniedError(
+                    f"Access denied to handoff ticket '{ticket_id}'."
+                )
+
+            existing_ticket = self._row_to_handoff_ticket(row)
+            session_id = row["session_id"]
+
+            conn.execute(
+                """
+                UPDATE handoff_tickets
+                SET status = 'resolved', approved_reply = ?, resolved_at = ?
+                WHERE ticket_id = ?
+                """,
+                (cleaned_reply, now, ticket_id),
+            )
+            conn.execute(
+                "UPDATE sessions SET status = 'resolved', updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            updated_row = conn.execute(
+                """
+                SELECT ht.*, s.title AS session_title, s.active_order_id AS session_active_order_id
+                FROM handoff_tickets ht
+                JOIN sessions s ON s.session_id = ht.session_id
+                WHERE ht.ticket_id = ?
+                """,
+                (ticket_id,),
+            ).fetchone()
+
+        appended_msg = self.append_message(
+            session_id=session_id,
+            role="human_agent",
+            content=cleaned_reply,
+            citations=existing_ticket.draft_citations,
+            request_id=request_id,
+        )
+
+        updated_ticket = self._row_to_handoff_ticket(updated_row)
+        if not updated_ticket.order_ref and updated_row["session_active_order_id"]:
+            updated_ticket.order_ref = updated_row["session_active_order_id"]
+
+        self.record_request_log(
+            owner_id=owner_id,
+            request_id=request_id,
+            session_id=session_id,
+            endpoint=f"/api/handoffs/{ticket_id}/approve",
+            input_message=f"[HITL Approve] {ticket_id}",
+            tool_calls=[],
+            handoff_triggered=False,
+            handoff_ticket_id=ticket_id,
+            insufficient_evidence=False,
+            status="handoff_approved",
+            error_code=None,
+            public_message=None,
+            latency_ms=1.0,
+        )
+
+        logger.info(
+            json.dumps(
+                {
+                    "event": "handoff_ticket_approved",
+                    "request_id": request_id,
+                    "ticket_id": ticket_id,
+                    "session_id": session_id,
+                    "owner_id": owner_id,
+                    "reply_length": len(cleaned_reply),
+                    "resolved_at": now,
+                }
+            )
+        )
+
+        return HandoffActionResponse(
+            ticket=updated_ticket,
+            appended_message=appended_msg,
+        )
+
+    def resolve_handoff_ticket(
+        self, *, ticket_id: str, owner_id: str
+    ) -> HandoffActionResponse:
+        now = utc_now_iso()
+        request_id = f"req_{uuid.uuid4().hex[:12]}"
+
+        with self.db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT ht.*, s.owner_id AS session_owner_id, s.title AS session_title,
+                       s.active_order_id AS session_active_order_id
+                FROM handoff_tickets ht
+                JOIN sessions s ON s.session_id = ht.session_id
+                WHERE ht.ticket_id = ?
+                """,
+                (ticket_id,),
+            ).fetchone()
+            if row is None:
+                raise HandoffNotFoundError(f"Handoff ticket '{ticket_id}' not found.")
+            if row["session_owner_id"] != owner_id:
+                raise SessionAccessDeniedError(
+                    f"Access denied to handoff ticket '{ticket_id}'."
+                )
+
+            session_id = row["session_id"]
+            conn.execute(
+                """
+                UPDATE handoff_tickets
+                SET status = 'resolved', resolved_at = ?
+                WHERE ticket_id = ?
+                """,
+                (now, ticket_id),
+            )
+            conn.execute(
+                "UPDATE sessions SET status = 'resolved', updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            updated_row = conn.execute(
+                """
+                SELECT ht.*, s.title AS session_title, s.active_order_id AS session_active_order_id
+                FROM handoff_tickets ht
+                JOIN sessions s ON s.session_id = ht.session_id
+                WHERE ht.ticket_id = ?
+                """,
+                (ticket_id,),
+            ).fetchone()
+
+        updated_ticket = self._row_to_handoff_ticket(updated_row)
+        if not updated_ticket.order_ref and updated_row["session_active_order_id"]:
+            updated_ticket.order_ref = updated_row["session_active_order_id"]
+
+        logger.info(
+            json.dumps(
+                {
+                    "event": "handoff_ticket_resolved",
+                    "request_id": request_id,
+                    "ticket_id": ticket_id,
+                    "session_id": session_id,
+                    "owner_id": owner_id,
+                    "resolved_at": now,
+                }
+            )
+        )
+
+        return HandoffActionResponse(
+            ticket=updated_ticket,
+            appended_message=None,
         )
 
     def record_request_log(

@@ -1,10 +1,13 @@
 # RAG Evaluation Report
 
-- **Generated at:** `2026-12-16T16:24:32.944727+00:00`
+- **Generated at:** `2026-12-17T06:53:22.376630+00:00`
+- **Dataset Version:** `v1.2` (15 cases)
+- **Prompt Version:** `v2_strict_grounded`
 - **LLM / Embedding Provider:** `mock`
 - **Similarity Threshold:** `0.22`
 - **Top-K:** `3`
-- **Overall Regression Gate:** **PASS**
+- **Overall Regression Gate:** **PASS** (`PASS`)
+- **Avg Latency:** `13.58 ms` · **Avg Tokens / Req:** `337` · **Est. Cost / 1K Chats:** `$0.0911` (`$0.00` on Local Ollama)
 - **Rerun Command:** `cd backend && .\.venv\Scripts\python eval/run_rag_eval.py`
 
 ## Summary Metrics & Regression Thresholds
@@ -44,4 +47,4 @@ No failed cases in this run. All in-scope questions matched expected sources and
 ## Known Limitations & Calibration Notes
 
 - In `mock` mode, retrieval uses deterministic 512-dim signed feature-hashing embeddings (unigrams, bigrams, and character 4-grams) with cosine similarity. Highly abstract paraphrases that share zero domain vocabulary with indexed documents can score lower than neural embeddings.
-- Switching `LLM_PROVIDER=openai` or `LLM_PROVIDER=gemini` with an API key enables neural dense embeddings while keeping the exact same evaluation harness and citation pipeline.
+- Switching `LLM_PROVIDER=openai`, `gemini`, or `ollama` enables neural dense embeddings while keeping the exact same evaluation harness, prompt version gates, and citation pipeline.

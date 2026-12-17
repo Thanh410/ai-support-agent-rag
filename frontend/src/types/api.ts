@@ -1,3 +1,7 @@
+export type IndustryId = "ecommerce" | "healthcare" | "b2b_saas";
+export type ViewMode = "business" | "engineer";
+export type PromptVersionId = "v1_baseline" | "v2_strict_grounded" | "v2_broken";
+
 export interface AuthSession {
   token: string;
   principal_id: string;
@@ -8,8 +12,12 @@ export interface HealthStatus {
   status: string;
   database: string;
   document_count: number;
+  total_document_count?: number;
+  industry_document_counts?: Record<string, number>;
   chunk_count: number;
   order_count: number;
+  appointment_count?: number;
+  invoice_count?: number;
   session_count: number;
   llm_provider: string;
   demo_mode?: boolean;
@@ -42,7 +50,25 @@ export interface HandoffTicket {
   summary: string;
   status: string;
   priority: string;
+  ai_draft_reply?: string;
+  draft_citations?: Citation[];
+  approved_reply?: string | null;
+  resolved_at?: string | null;
+  order_ref?: string | null;
+  session_title?: string | null;
   created_at: string;
+}
+
+export interface HandoffListResponse {
+  tickets: HandoffTicket[];
+  total: number;
+  pending_count: number;
+  resolved_count: number;
+}
+
+export interface HandoffActionResponse {
+  ticket: HandoffTicket;
+  appended_message: MessageRecord | null;
 }
 
 export interface ChatResponse {
@@ -70,7 +96,7 @@ export interface SessionSummary {
 export interface MessageRecord {
   id: string;
   session_id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "human_agent";
   content: string;
   citations: Citation[];
   tool_calls: ToolCallRecord[];
@@ -92,6 +118,7 @@ export interface DocumentInfo {
   content_type: string;
   file_size: number;
   chunk_count: number;
+  industry?: string;
   created_at: string;
 }
 
@@ -190,13 +217,109 @@ export interface EvalCaseResult {
 
 export interface EvalReportResponse {
   generated_at: string;
+  dataset_version?: string;
+  prompt_version?: string;
   llm_provider: string;
   threshold: number;
   top_k: number;
   rerun_command: string;
   overall_status?: "PASS" | "FAIL";
+  gate_status?: "PASS" | "BLOCKED";
   thresholds?: EvalThresholds | null;
   gate_checks?: EvalGateCheck[];
   metrics: EvalMetrics;
+  avg_latency_ms?: number;
+  avg_input_tokens?: number;
+  avg_output_tokens?: number;
+  avg_tokens_per_request?: number;
+  estimated_cost_per_1k_chats_usd?: number;
+  local_ollama_cost_per_1k_chats_usd?: number;
+  cases: EvalCaseResult[];
+}
+
+export interface CostPricingTier {
+  model: string;
+  provider: string;
+  input_per_1m_usd: number;
+  output_per_1m_usd: number;
+  estimated_cost_per_1k_chats_usd: number;
+  notes: string;
+}
+
+export interface CostModelDetails {
+  reference_model: string;
+  input_price_per_1m_usd: number;
+  output_price_per_1m_usd: number;
+  formula: string;
+  local_ollama_note: string;
+  pricing_table: CostPricingTier[];
+}
+
+export interface PromptVersionSummary {
+  prompt_version: PromptVersionId;
+  label: string;
+  description: string;
+  system_prompt_preview: string;
+  gate_status: "PASS" | "BLOCKED";
+  overall_status: "PASS" | "FAIL";
+  failed_reasons: string[];
+  metrics: EvalMetrics;
+  gate_checks: EvalGateCheck[];
+  avg_latency_ms: number;
+  avg_input_tokens: number;
+  avg_output_tokens: number;
+  avg_tokens_per_request: number;
+  estimated_cost_per_1k_chats_usd: number;
+  local_ollama_cost_per_1k_chats_usd: number;
+}
+
+export interface EvalComparisonDeltas {
+  recall_at_3_delta: number;
+  citation_accuracy_delta: number;
+  refusal_rate_delta: number;
+  token_savings_pct: number;
+  cost_savings_pct: number;
+}
+
+export interface EvalKpiCard {
+  id: string;
+  label: string;
+  value: string;
+  subtext: string;
+  status: "pass" | "warn" | "fail" | "info";
+}
+
+export interface EvalCompareResponse {
+  generated_at: string;
+  dataset_version: string;
+  total_cases: number;
+  active_prompt_version: string;
+  kpis: EvalKpiCard[];
+  baseline: PromptVersionSummary;
+  production: PromptVersionSummary;
+  deltas: EvalComparisonDeltas;
+  cost_model: CostModelDetails;
+  cases: EvalCaseResult[];
+}
+
+export interface EvalSimulateResponse {
+  generated_at: string;
+  dataset_version: string;
+  prompt_version: PromptVersionId;
+  prompt_label: string;
+  prompt_description: string;
+  gate_status: "PASS" | "BLOCKED";
+  overall_status: "PASS" | "FAIL";
+  failed_reasons: string[];
+  thresholds: EvalThresholds;
+  gate_checks: EvalGateCheck[];
+  metrics: EvalMetrics;
+  avg_latency_ms: number;
+  avg_input_tokens: number;
+  avg_output_tokens: number;
+  avg_tokens_per_request: number;
+  estimated_cost_per_1k_chats_usd: number;
+  local_ollama_cost_per_1k_chats_usd: number;
+  cost_model: CostModelDetails;
   cases: EvalCaseResult[];
 }

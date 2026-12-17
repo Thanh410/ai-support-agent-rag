@@ -3,8 +3,14 @@ import type {
   ChatResponse,
   DocumentListResponse,
   DocumentUploadResponse,
+  EvalCompareResponse,
   EvalReportResponse,
+  EvalSimulateResponse,
+  HandoffActionResponse,
+  HandoffListResponse,
   HealthStatus,
+  IndustryId,
+  PromptVersionId,
   RequestLogListResponse,
   SearchResponse,
   SessionDetailResponse,
@@ -228,39 +234,88 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}`
     ),
 
-  sendChat: (message: string, sessionId?: string | null) =>
+  sendChat: (
+    message: string,
+    sessionId?: string | null,
+    industry?: IndustryId
+  ) =>
     requestJson<ChatResponse>("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message,
         session_id: sessionId || null,
+        industry: industry || null,
       }),
     }),
 
-  listDocuments: () => requestJson<DocumentListResponse>("/api/documents"),
+  listDocuments: (industry?: IndustryId | "all") => {
+    const query = industry
+      ? `/api/documents?industry=${encodeURIComponent(industry)}`
+      : "/api/documents";
+    return requestJson<DocumentListResponse>(query);
+  },
 
-  uploadDocument: async (file: File): Promise<DocumentUploadResponse> => {
-    const res = await authorizedFetch("/api/documents/upload", () => {
-      const form = new FormData();
-      form.append("file", file);
-      return {
-        method: "POST",
-        body: form,
-      };
-    });
+  uploadDocument: async (
+    file: File,
+    industry: IndustryId = "ecommerce"
+  ): Promise<DocumentUploadResponse> => {
+    const res = await authorizedFetch(
+      `/api/documents/upload?industry=${encodeURIComponent(industry)}`,
+      () => {
+        const form = new FormData();
+        form.append("file", file);
+        return {
+          method: "POST",
+          body: form,
+        };
+      }
+    );
     if (!res.ok) {
       throw new Error(await parseError(res));
     }
     return (await res.json()) as DocumentUploadResponse;
   },
 
-  searchDocuments: (query: string, topK = 3) =>
+  searchDocuments: (
+    query: string,
+    topK = 3,
+    industry?: IndustryId | "all"
+  ) =>
     requestJson<SearchResponse>("/api/documents/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, top_k: topK }),
+      body: JSON.stringify({
+        query,
+        top_k: topK,
+        industry: industry && industry !== "all" ? industry : null,
+      }),
     }),
+
+  listHandoffs: (status?: "pending" | "resolved") => {
+    const query = status
+      ? `/api/handoffs?status=${encodeURIComponent(status)}`
+      : "/api/handoffs";
+    return requestJson<HandoffListResponse>(query);
+  },
+
+  approveHandoff: (ticketId: string, replyText: string) =>
+    requestJson<HandoffActionResponse>(
+      `/api/handoffs/${encodeURIComponent(ticketId)}/approve`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reply_text: replyText }),
+      }
+    ),
+
+  resolveHandoff: (ticketId: string) =>
+    requestJson<HandoffActionResponse>(
+      `/api/handoffs/${encodeURIComponent(ticketId)}/resolve`,
+      {
+        method: "POST",
+      }
+    ),
 
   getLogs: (sessionId?: string | null, limit = 100) => {
     const query = sessionId
@@ -270,4 +325,13 @@ export const api = {
   },
 
   getEvalReport: () => requestJson<EvalReportResponse>("/api/eval/report"),
+
+  getEvalCompare: () => requestJson<EvalCompareResponse>("/api/eval/compare"),
+
+  simulateEval: (promptVersion: PromptVersionId) =>
+    requestJson<EvalSimulateResponse>("/api/eval/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt_version: promptVersion }),
+    }),
 };

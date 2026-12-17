@@ -27,12 +27,16 @@ import { useI18n, type GuidedScenarioItem } from "@/lib/i18n";
 import type {
   Citation,
   HandoffTicket,
+  IndustryId,
   MessageRecord,
   SessionSummary,
   ToolCallRecord,
+  ViewMode,
 } from "@/types/api";
 
 interface SupportChatTabProps {
+  viewMode: ViewMode;
+  industry: IndustryId;
   onDataChanged: () => void;
 }
 
@@ -201,8 +205,14 @@ function XRayToolCard({
   );
 }
 
-export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
+export function SupportChatTab({
+  viewMode,
+  industry,
+  onDataChanged,
+}: SupportChatTabProps) {
   const { t } = useI18n();
+  const isEngineerView = viewMode === "engineer";
+  const activeScenarios = t.chat.scenariosByIndustry[industry] ?? t.chat.scenarios;
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -381,7 +391,7 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
     if (!customText) setInput("");
 
     try {
-      const resp = await api.sendChat(text, activeSessionId);
+      const resp = await api.sendChat(text, activeSessionId, industry);
       setActiveSessionId(resp.session_id);
       setPrincipalId(api.getCurrentPrincipalId());
       await loadSessions(resp.session_id);
@@ -432,8 +442,14 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
   }, [inspectedMessage]);
 
   return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(265px,25%)_minmax(0,43%)_minmax(310px,32%)]">
-      {/* LEFT COLUMN (~25%): Guided Scenarios + Compact Session Switcher */}
+    <div
+      className={`grid grid-cols-1 gap-4 ${
+        isEngineerView
+          ? "xl:grid-cols-[minmax(265px,25%)_minmax(0,43%)_minmax(310px,32%)]"
+          : "xl:grid-cols-[minmax(285px,30%)_minmax(0,70%)]"
+      }`}
+    >
+      {/* LEFT COLUMN: Guided Scenarios + Compact Session Switcher */}
       <aside className="flex flex-col gap-4">
         {/* Guided Scenarios Card */}
         <section className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -449,13 +465,13 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
                 {t.chat.scenariosSubtitle}
               </p>
             </div>
-            <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#475569]">
-              5 TESTS
+            <span className="rounded-md bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#1D4ED8] ring-1 ring-[#BFDBFE]">
+              {t.header.industries[industry]}
             </span>
           </div>
 
           <div className="mt-3 space-y-2">
-            {t.chat.scenarios.map((scenario, idx) => {
+            {activeScenarios.map((scenario, idx) => {
               const isRunning = runningScenarioId === scenario.id && sending;
               return (
                 <button
@@ -600,7 +616,7 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
               )}
             </div>
             <p className="mt-0.5 text-[11px] text-[#64748B]">
-              {t.chat.chatSubtitle}
+              {isEngineerView ? t.chat.chatSubtitle : t.chat.chatSubtitleBusiness}
             </p>
           </div>
           {activeOrderId && (
@@ -628,8 +644,12 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
           ) : (
             messages.map((msg) => {
               const isUser = msg.role === "user";
+              const isHumanAgent = msg.role === "human_agent";
               const isInspected =
-                !isUser && inspectedMessage?.id === msg.id;
+                isEngineerView &&
+                !isUser &&
+                !isHumanAgent &&
+                inspectedMessage?.id === msg.id;
               const totalToolLatency = msg.tool_calls.reduce(
                 (sum, tc) => sum + tc.latency_ms,
                 0
@@ -645,12 +665,18 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
                   {!isUser && (
                     <div
                       className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${
-                        isInspected
+                        isHumanAgent
+                          ? "border-emerald-300 bg-emerald-600 text-white"
+                          : isInspected
                           ? "border-[#2563EB] bg-[#2563EB] text-white"
                           : "border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB]"
                       }`}
                     >
-                      <Bot className="h-4 w-4" />
+                      {isHumanAgent ? (
+                        <Headphones className="h-4 w-4" />
+                      ) : (
+                        <Bot className="h-4 w-4" />
+                      )}
                     </div>
                   )}
 
@@ -663,64 +689,102 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
                       <div className="rounded-2xl rounded-tr-sm bg-[#2563EB] px-4 py-2.5 text-sm leading-relaxed text-white shadow-sm">
                         <div className="whitespace-pre-wrap">{msg.content}</div>
                       </div>
+                    ) : isHumanAgent ? (
+                      <div className="w-full rounded-2xl rounded-tl-sm border border-emerald-300 bg-emerald-50/70 p-3.5 text-left shadow-sm">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/80 pb-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
+                            <Headphones className="h-3.5 w-3.5 text-emerald-700" />
+                            {t.chat.humanAgentLabel}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 ring-1 ring-emerald-300">
+                            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                            {t.chat.humanAgentApprovedBadge}
+                          </span>
+                        </div>
+                        <div className="text-sm leading-relaxed text-[#0F172A]">
+                          {renderFormattedText(msg.content)}
+                        </div>
+                        {msg.citations.length > 0 && (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-emerald-200/70 pt-2">
+                            <span className="font-mono text-[10px] font-semibold uppercase text-emerald-800">
+                              {t.chat.citationsLabel}:
+                            </span>
+                            {msg.citations.map((cite, idx) => (
+                              <span
+                                key={`${msg.id}-hc-${idx}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800"
+                              >
+                                <FileText className="h-3 w-3" />
+                                {cite.filename} #{cite.chunk_index}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       <div
-                        role="button"
-                        tabIndex={0}
+                        role={isEngineerView ? "button" : undefined}
+                        tabIndex={isEngineerView ? 0 : undefined}
                         onClick={() => {
+                          if (!isEngineerView) return;
                           setSelectedAssistantId(msg.id);
                           setHighlightedCitationKey(null);
                         }}
                         onKeyDown={(e) => {
+                          if (!isEngineerView) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             setSelectedAssistantId(msg.id);
                             setHighlightedCitationKey(null);
                           }
                         }}
-                        className={`w-full cursor-pointer rounded-2xl rounded-tl-sm border bg-white p-3.5 text-left transition ${
+                        className={`w-full rounded-2xl rounded-tl-sm border bg-white p-3.5 text-left transition ${
+                          isEngineerView ? "cursor-pointer" : ""
+                        } ${
                           isInspected
                             ? "border-[#2563EB] ring-2 ring-[#2563EB]/15"
                             : "border-[#E2E8F0] hover:border-[#94A3B8]"
                         }`}
                       >
-                        {/* Top status line inside AI bubble */}
-                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {msg.tool_calls.map((tc, idx) => (
-                              <span
-                                key={`${msg.id}-pill-${idx}`}
-                                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                                  tc.status === "success"
-                                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                                    : tc.status === "not_found"
-                                    ? "border-amber-200 bg-amber-50 text-amber-800"
-                                    : "border-red-200 bg-red-50 text-red-700"
-                                }`}
-                              >
-                                <Wrench className="h-2.5 w-2.5" />
-                                {tc.tool_name}
-                              </span>
-                            ))}
-                            {totalToolLatency > 0 && (
-                              <span className="font-mono text-[10px] text-[#64748B]">
-                                {totalToolLatency.toFixed(1)}ms
-                              </span>
-                            )}
+                        {/* Top status line inside AI bubble (Engineer X-Ray only) */}
+                        {isEngineerView && (
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {msg.tool_calls.map((tc, idx) => (
+                                <span
+                                  key={`${msg.id}-pill-${idx}`}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                    tc.status === "success"
+                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                      : tc.status === "not_found"
+                                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                                      : "border-red-200 bg-red-50 text-red-700"
+                                  }`}
+                                >
+                                  <Wrench className="h-2.5 w-2.5" />
+                                  {tc.tool_name}
+                                </span>
+                              ))}
+                              {totalToolLatency > 0 && (
+                                <span className="font-mono text-[10px] text-[#64748B]">
+                                  {totalToolLatency.toFixed(1)}ms
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                                isInspected
+                                  ? "bg-[#EFF6FF] text-[#2563EB]"
+                                  : "bg-[#F8FAFC] text-[#64748B]"
+                              }`}
+                            >
+                              <Radar className="h-2.5 w-2.5" />
+                              {isInspected
+                                ? t.chat.inspectingBadge
+                                : t.chat.clickToInspect}
+                            </span>
                           </div>
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                              isInspected
-                                ? "bg-[#EFF6FF] text-[#2563EB]"
-                                : "bg-[#F8FAFC] text-[#64748B]"
-                            }`}
-                          >
-                            <Radar className="h-2.5 w-2.5" />
-                            {isInspected
-                              ? t.chat.inspectingBadge
-                              : t.chat.clickToInspect}
-                          </span>
-                        </div>
+                        )}
 
                         {/* Message Body */}
                         <div className="text-sm leading-relaxed text-[#1E293B]">
@@ -834,7 +898,7 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
                           </div>
                         )}
 
-                        {msg.request_id && (
+                        {isEngineerView && msg.request_id && (
                           <div className="mt-2 font-mono text-[10px] text-[#94A3B8]">
                             {msg.request_id}
                           </div>
@@ -882,7 +946,10 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={t.chat.inputPlaceholder}
+              placeholder={
+                t.chat.inputPlaceholderByIndustry[industry] ||
+                t.chat.inputPlaceholder
+              }
               disabled={sending}
               className="flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 disabled:bg-[#F8FAFC]"
             />
@@ -902,7 +969,8 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
         </form>
       </section>
 
-      {/* RIGHT COLUMN (~32%): Live Execution Trace (X-Ray Inspector) */}
+      {/* RIGHT COLUMN (~32%): Live Execution Trace (Engineer X-Ray Mode only) */}
+      {isEngineerView && (
       <aside className="flex flex-col rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] xl:max-h-[calc(100vh-118px)]">
         {/* Inspector Header */}
         <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
@@ -1171,6 +1239,7 @@ export function SupportChatTab({ onDataChanged }: SupportChatTabProps) {
           )}
         </div>
       </aside>
+      )}
     </div>
   );
 }

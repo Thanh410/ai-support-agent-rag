@@ -9,6 +9,7 @@ class DocumentInfo(BaseModel):
     content_type: str
     file_size: int
     chunk_count: int
+    industry: str = "ecommerce"
     created_at: str
 
 
@@ -36,6 +37,7 @@ class Citation(BaseModel):
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=1000)
     top_k: int = Field(default=3, ge=1, le=10)
+    industry: str | None = None
 
 
 class SearchChunkResult(BaseModel):
@@ -60,6 +62,7 @@ class SearchResponse(BaseModel):
 class RagQueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     top_k: int = Field(default=3, ge=1, le=10)
+    industry: str | None = None
 
 
 class RagQueryResponse(BaseModel):
