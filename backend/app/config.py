@@ -29,7 +29,7 @@ class Settings(BaseSettings):
         default=DEFAULT_MAX_UPLOAD_BYTES, ge=1, alias="MAX_UPLOAD_BYTES"
     )
 
-    llm_provider: Literal["mock", "gemini", "openai", "ollama"] = Field(
+    llm_provider: Literal["mock", "gemini", "openai", "ollama", "groq"] = Field(
         default="mock", alias="LLM_PROVIDER"
     )
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     gemini_model: str = Field(default="gemini-2.0-flash", alias="GEMINI_MODEL")
     gemini_embedding_model: str = Field(
         default="text-embedding-004", alias="GEMINI_EMBEDDING_MODEL"
+    )
+
+    groq_api_key: str = Field(default="", alias="GROQ_API_KEY")
+    groq_model: str = Field(
+        default="llama-3.3-70b-versatile", alias="GROQ_MODEL"
     )
 
     ollama_base_url: str = Field(

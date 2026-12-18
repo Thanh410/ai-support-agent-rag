@@ -336,7 +336,7 @@ def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 class LLMService:
-    """Multi-mode LLM & Embedding provider supporting mock, openai, gemini, and ollama."""
+    """Multi-mode LLM & Embedding provider supporting mock, openai, gemini, groq, and ollama."""
 
     def __init__(
         self,
@@ -382,6 +382,8 @@ class LLMService:
             return self._embed_openai(texts)
         if self.provider == "gemini":
             return self._embed_gemini(texts)
+        if self.provider == "groq":
+            return [deterministic_embed(t) for t in texts]
         if self.provider == "ollama":
             return self._embed_ollama(texts)
         return [deterministic_embed(t) for t in texts]
@@ -392,7 +394,7 @@ class LLMService:
     def _embed_openai(self, texts: list[str]) -> list[list[float]]:
         if not self.settings.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
-        with httpx.Client(timeout=20.0) as client:
+        with self._build_http_client(20.0) as client:
             resp = client.post(
                 "https://api.openai.com/v1/embeddings",
                 headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
@@ -407,15 +409,17 @@ class LLMService:
             return [item["embedding"] for item in data]
 
     def _embed_gemini(self, texts: list[str]) -> list[list[float]]:
+        model = self.settings.gemini_embedding_model.strip()
+        if not model or model.lower() == "local":
+            return [deterministic_embed(t) for t in texts]
         if not self.settings.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
-        model = self.settings.gemini_embedding_model
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:embedContent?key={self.settings.gemini_api_key}"
         )
         embeddings: list[list[float]] = []
-        with httpx.Client(timeout=20.0) as client:
+        with self._build_http_client(20.0) as client:
             for text in texts:
                 resp = client.post(
                     url,
@@ -542,6 +546,8 @@ class LLMService:
             return self._generate_openai_rag(query, chunks)
         if self.provider == "gemini":
             return self._generate_gemini_rag(query, chunks)
+        if self.provider == "groq":
+            return self._generate_groq_rag(query, chunks)
         if self.provider == "ollama":
             return self._generate_ollama_rag(query, chunks)
         return self._generate_mock_rag(query, chunks)
@@ -596,20 +602,24 @@ class LLMService:
             f"- {item}" for item in selected
         )
 
-    def _generate_openai_rag(
-        self, query: str, chunks: list[SearchChunkResult]
+    def _generate_openai_compatible_rag(
+        self,
+        *,
+        endpoint: str,
+        api_key: str,
+        model: str,
+        query: str,
+        chunks: list[SearchChunkResult],
     ) -> str:
-        if not self.settings.openai_api_key:
-            raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
         context = "\n\n".join(
             f"[{c.filename} #{c.chunk_index}]:\n{c.content}" for c in chunks
         )
-        with httpx.Client(timeout=30.0) as client:
+        with self._build_http_client(30.0) as client:
             resp = client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
+                endpoint,
+                headers={"Authorization": f"Bearer {api_key}"},
                 json={
-                    "model": self.settings.openai_model,
+                    "model": model,
                     "temperature": 0.1,
                     "messages": [
                         {
@@ -630,6 +640,34 @@ class LLMService:
             resp.raise_for_status()
             return resp.json()["choices"][0]["message"]["content"].strip()
 
+    def _generate_openai_rag(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        api_key = self.settings.openai_api_key.strip()
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        return self._generate_openai_compatible_rag(
+            endpoint="https://api.openai.com/v1/chat/completions",
+            api_key=api_key,
+            model=self.settings.openai_model,
+            query=query,
+            chunks=chunks,
+        )
+
+    def _generate_groq_rag(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        api_key = self.settings.groq_api_key.strip()
+        if not api_key:
+            raise RuntimeError("GROQ_API_KEY is required when LLM_PROVIDER=groq")
+        return self._generate_openai_compatible_rag(
+            endpoint="https://api.groq.com/openai/v1/chat/completions",
+            api_key=api_key,
+            model=self.settings.groq_model,
+            query=query,
+            chunks=chunks,
+        )
+
     def _generate_gemini_rag(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
@@ -647,7 +685,7 @@ class LLMService:
             "sources and include inline citations like [filename #chunk_index]. Never invent facts.\n\n"
             f"Question: {query}\n\nSources:\n{context}"
         )
-        with httpx.Client(timeout=30.0) as client:
+        with self._build_http_client(30.0) as client:
             resp = client.post(
                 url,
                 json={"contents": [{"parts": [{"text": prompt}]}]},
