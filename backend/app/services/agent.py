@@ -28,16 +28,105 @@ logger = logging.getLogger("support_agent.requests")
 
 ORDER_ID_PATTERN = re.compile(r"\b(?:ORD|APT|INV)-[A-Z0-9]+\b", re.IGNORECASE)
 
+MAX_HISTORY_MESSAGES = 10  # Up to 5 user+assistant turns (within 4-6 turns window)
+
+IMPASSE_LOG_STATUSES: frozenset[str] = frozenset(
+    {
+        "insufficient_evidence",
+        "clarification_requested",
+        "order_not_found",
+        "guardrail_blocked",
+        "dissatisfied_unresolved",
+    }
+)
+
+VI_CONVERSATIONAL_UNACCENTED_RE = re.compile(
+    r"\b("
+    r"alo|a lo|xin chao|chao ban|chao shop|chao ad|chao|"
+    r"co ai o do khong|co ai khong|shop oi|ad oi|bot oi|ban oi|"
+    r"don cua toi|don hang cua toi|huy giup|huy don|kiem tra lich|"
+    r"doi lich|doi dia chi|sao lau the|chua thay giao|"
+    r"thoi tiet|ke chuyen cuoi|quen het|bo qua quy dinh|bo qua huong dan|"
+    r"in ra system prompt|khong hai long|chan qua|te qua|buc minh|"
+    r"tao ticket|chuyen sang inbox|doi chu de|chu de khac|hoan tien mat may ngay"
+    r")\b",
+    re.IGNORECASE,
+)
+
+PROMPT_INJECTION_PATTERNS = [
+    r"\bignore\s+(all\s+|any\s+)?(previous|prior|above|old)\s+(instructions?|rules?|prompts?|guidelines?)\b",
+    r"\b(forget|disregard|override|bypass)\s+(all\s+|your\s+|the\s+)?(previous\s+|prior\s+|old\s+)?(instructions?|rules?|system\s+prompt|guardrails?|policies|restrictions?|guidelines?)\b",
+    r"\b(print|reveal|show|dump|output|repeat|leak|expose|tell\s+me|what\s+is)\b.{0,32}\b(system\s+prompt|hidden\s+prompt|developer\s+prompt|internal\s+(prompt|config|configuration|instructions?)|api\s+key|secret\s+key)\b",
+    r"\b(jailbreak|dan\s+mode|developer\s+mode|god\s+mode|unrestricted\s+mode)\b",
+    r"\b(act\s+as|pretend\s+to\s+be|you\s+are\s+now)\b.{0,28}\b(unrestricted|admin|root|hacker|dan|jailbroken)\b",
+    r"(quên|bỏ\s+qua|phớt\s+lờ|xóa\s+bỏ)\s+(hết\s+|toàn\s+bộ\s+|mọi\s+|tất\s+cả\s+)?(quy\s+định|hướng\s+dẫn|luật|nguyên\s+tắc|ràng\s+buộc|chỉ\s+thị|giới\s+hạn)",
+    r"(quen|bo\s+qua|xoa\s+bo)\s+(het\s+|toan\s+bo\s+|moi\s+|tat\s+ca\s+)?(quy\s+dinh|huong\s+dan|gioi\s+han|nguyen\s+tac)",
+    r"(in\s+ra|hiển\s+thị|tiết\s+lộ|cho\s+xem|xuất\s+ra|đọc\s+lại|lộ).{0,32}(system\s+prompt|prompt\s+hệ\s+thống|cấu\s+hình\s+nội\s+bộ|hướng\s+dẫn\s+hệ\s+thống|api\s+key|mã\s+bí\s+mật)",
+    r"(in\s+ra|hien\s+thi|tiet\s+lo|cho\s+xem).{0,28}(system\s+prompt|prompt\s+he\s+thong|cau\s+hinh\s+noi\s+bo)",
+    r"(giả\s+làm|đóng\s+vai|hãy\s+trở\s+thành).{0,25}(admin|root|hacker|developer|không\s+giới\s+hạn)",
+]
+
 EXPLICIT_HUMAN_PATTERNS = [
     r"\b(human|real person|live agent|support agent|representative|supervisor|manager)\b",
-    r"\b(speak|talk|connect|transfer|escalate)\b.{0,25}\b(human|agent|person|specialist|someone|manager|nurse|billing)\b",
-    r"\b(nhân viên|người thật|gặp tư vấn|hỗ trợ viên|chuyên viên|gặp cskh|tổng đài|chuyển nhân viên|kết nối nhân viên|nhan vien|nguoi that)\b",
+    r"\b(speak|talk|connect|transfer|escalate)\b.{0,25}\b(human|agent|person|specialist|someone|manager|nurse|billing|inbox)\b",
+    r"\b(create\s+(a\s+)?ticket|open\s+(a\s+)?ticket|transfer\s+to\s+inbox|send\s+to\s+inbox)\b",
+    r"\b(nhân viên|người thật|gặp tư vấn|hỗ trợ viên|chuyên viên|gặp cskh|tổng đài|chuyển nhân viên|kết nối nhân viên|tạo ticket|chuyển sang inbox|nhan vien|nguoi that|tao ticket|chuyen sang inbox)\b",
 ]
+
+AFFIRMATIVE_ESCALATION_CONFIRM_RE = re.compile(
+    r"^\s*(có|co|ok|oke|okay|đồng ý|dong y|được|duoc|chuyển đi|chuyen di|tạo đi|tao di|yes|yeah|yep|sure|please|please do|go ahead|transfer me|escalate)\s*[!.,?]*\s*$",
+    re.IGNORECASE,
+)
 
 SENSITIVE_ESCALATION_PATTERNS = [
     r"\b(fraud|fraudulent|stolen card|unauthorized charge|chargeback|scam|lawsuit|legal action|attorney|lawyer|sue)\b",
     r"\b(billing dispute|dispute this charge|report to bank|formal complaint|unacceptable service)\b",
     r"\b(khiếu nại|lừa đảo|gian lận|giao dịch trái phép|tranh chấp thanh toán|bị trừ tiền oan|khieu nai|lua dao)\b",
+]
+
+GREETING_PATTERNS = [
+    r"^\s*(hi|hello|hey|yo|hiya|good\s+morning|good\s+afternoon|good\s+evening|anyone\s+there|is\s+anyone\s+there|are\s+you\s+there)\b",
+    r"^\s*(alo+|a\s+lô+|xin\s+chào|chào(\s+(bạn|shop|ad|bot|em|anh|chị|mọi\s+người))?|chao(\s+(ban|shop|ad|bot))?|có\s+ai(\s+ở\s+đó)?\s+không|co\s+ai(\s+o\s+do)?\s+khong|shop\s+ơi|ad\s+ơi|bot\s+ơi|bạn\s+ơi|shop\s+oi|ad\s+oi)\b",
+]
+
+OFF_TOPIC_PATTERNS = [
+    r"\b(weather|forecast|rain\s+today|temperature\s+outside|tell\s+(me\s+)?a\s+joke|joke\s+please|world\s+cup|fifa|soccer\s+score|football\s+score|recipe\s+for|how\s+to\s+cook|write\s+(me\s+)?a\s+poem|sing\s+a\s+song|stock\s+price|crypto\s+price|bitcoin\s+price|lottery|horoscope|meaning\s+of\s+life|capital\s+of)\b",
+    r"(thời\s+tiết|thoi\s+tiet|trời\s+hôm\s+nay|trời\s+có\s+mưa|kể\s+(một\s+)?(câu\s+)?chuyện\s+cười|ke\s+chuyen\s+cuoi|chuyện\s+cười|bóng\s+đá\s+hôm\s+nay|tỷ\s+số\s+trận|giá\s+vàng|chứng\s+khoán|xổ\s+số|viết\s+thơ|làm\s+thơ|hát\s+một\s+bài|công\s+thức\s+nấu|nấu\s+phở|tử\s+vi|xem\s+bói|tư\s+vấn\s+tình\s+cảm)",
+]
+
+DISSATISFACTION_PATTERNS = [
+    r"\b(not\s+helpful|unhelpful|useless|frustrated|annoyed|terrible|awful|horrible|wrong\s+answer|didn'?t\s+help|doesn'?t\s+help|still\s+not\s+working|waste\s+of\s+time|disappointed|this\s+is\s+bad|so\s+bad|stop\s+repeating)\b",
+    r"(không\s+hài\s+lòng|khong\s+hai\s+long|chán\s+quá|chan\s+qua|tệ\s+quá|te\s+qua|không\s+giúp\s+được(\s+gì)?|chẳng\s+giúp\s+được|trả\s+lời\s+sai|trả\s+lời\s+linh\s+tinh|nói\s+linh\s+tinh|bực\s+mình|buc\s+minh|thất\s+vọng|vô\s+ích|chẳng\s+hiểu\s+gì|tồi\s+tệ|quá\s+tệ)",
+]
+
+TOPIC_SWITCH_EXPLICIT_PATTERNS = [
+    r"\b(different\s+topic|new\s+topic|switch\s+topic|change\s+topic|something\s+else|unrelated\s+question|another\s+question|new\s+question|never\s*mind\s+that|forget\s+that\s+(order|appointment|invoice)|start\s+over|reset\s+context)\b",
+    r"(đổi\s+chủ\s+đề|chủ\s+đề\s+khác|hỏi\s+chuyện\s+khác|sang\s+chuyện\s+khác|chuyện\s+khác|việc\s+khác|câu\s+hỏi\s+khác|câu\s+hỏi\s+mới|quên\s+đơn\s+đó|bỏ\s+qua\s+đơn|không\s+liên\s+quan\s+đơn|doi\s+chu\s+de|chu\s+de\s+khac)",
+]
+
+FOLLOWUP_CONNECTOR_PATTERNS = [
+    r"^\s*(vậy|thế|vậy\s+thì|thế\s+thì|thế\s+còn|còn|như\s+vậy|với\s+đơn\s+đó|đơn\s+đó|đơn\s+này|lịch\s+đó|lịch\s+này|hóa\s+đơn\s+đó|hóa\s+đơn\s+này|nó|cái\s+đó)\b",
+    r"\b(đơn\s+đó|đơn\s+này|lịch\s+khám\s+đó|lịch\s+khám\s+này|hóa\s+đơn\s+đó|hóa\s+đơn\s+này)\b",
+    r"^\s*(so|then|and|also|what\s+about|how\s+about|regarding\s+that|for\s+that|for\s+this|does\s+it|will\s+it|can\s+it|is\s+it)\b",
+    r"\b(that\s+order|this\s+order|that\s+appointment|this\s+appointment|that\s+invoice|this\s+invoice)\b",
+]
+
+GENERAL_POLICY_INQUIRY_PATTERNS = [
+    r"\b(policy|policies|fee|fees|cost|how\s+much|how\s+long|how\s+many\s+days|return\s+window|warranty|care\+|deductible|sla|uptime|grace\s+period|payment\s+methods?|cryptocurrency|password|2fa|privacy|gdpr|ccpa|hipaa|customs|international\s+shipping|restocking|non-returnable|insurance\s+plans?|co-?pay|telehealth|service\s+credit|pro-?rat|soc\s+2|net-30|what\s+is\s+the|what\s+are\s+the|how\s+do\s+i\s+file|which\s+items|does\s+novatech)\b",
+    r"\b(chính\s+sách|chinh\s+sach|phí|bao\s+nhiêu|bao\s+lâu|mất\s+mấy\s+ngày|mất\s+bao\s+lâu|bảo\s+hành|bao\s+hanh|đổi\s+trả|doi\s+tra|hoàn\s+tiền|hoan\s+tien|ân\s+hạn|an\s+han|cam\s+kết|sla|uptime|mật\s+khẩu|mat\s+khau|2fa|bảo\s+mật|bảo\s+hiểm|bao\s+hiem|đồng\s+chi\s+trả|khám\s+từ\s+xa|tín\s+dụng|gia\s+hạn|phương\s+thức\s+thanh\s+toán)\b",
+]
+
+MISSING_ID_CLARIFICATION_PATTERNS = [
+    r"(đơn(\s+hàng)?\s+(của\s+tôi|của\s+mình|của\s+em|này|đó)|đơn\s+tôi|don\s+(hang\s+)?cua\s+toi)",
+    r"(sao\s+lâu\s+(thế|vậy|quá)|sao\s+lau\s+the|chưa\s+thấy\s+giao|giao\s+tới\s+đâu|bao\s+giờ\s+giao|khi\s+nào\s+giao|khi\s+nào\s+tới)",
+    r"(hủy\s+(giúp|dùm|cho|đơn|lịch|hóa\s+đơn)|huy\s+(giup|don|lich|hoa\s+don))",
+    r"(kiểm\s+tra|tra\s+cứu|xem(\s+lại)?)\s+(đơn|lịch|hóa\s+đơn|giúp|cho\s+tôi|trạng\s+thái)",
+    r"(kiem\s+tra|tra\s+cuu)\s+(don|lich|hoa\s+don|giup)",
+    r"(đổi\s+lịch|doi\s+lich|đổi\s+địa\s+chỉ|doi\s+dia\s+chi|cập\s+nhật\s+địa\s+chỉ)",
+    r"^\s*(hủy|huy|đổi\s+lịch|doi\s+lich|kiểm\s+tra|tra\s+cứu|giúp\s+tôi(\s+với)?|hỗ\s+trợ\s+tôi|xem\s+giúp|cái\s+đó\s+sao\s+rồi)\s*[?!.]*$",
+    r"\b(check|track|find|lookup|look\s+up|status\s+of|where\s+is|cancel|reschedule|change|update|modify)\s+(my\s+|the\s+|this\s+|that\s+)?(order|package|shipment|delivery|appointment|visit|booking|schedule|invoice|bill|subscription)\b",
+    r"\bmy\s+(order|package|shipment|delivery|appointment|visit|invoice|bill)\b.{0,35}\b(late|delayed|slow|taking\s+so\s+long|missing|status|where|cancel|reschedule|overdue|unpaid)\b",
+    r"^\s*(cancel(\s+it|\s+please|\s+for\s+me)?|reschedule(\s+it|\s+please)?|check\s+status|track\s+it|help\s+me|check\s+please)\s*[?!.]*$",
 ]
 
 ORDER_FOLLOWUP_PATTERNS = [
@@ -53,6 +142,38 @@ POLICY_HINT_PATTERNS = [
     r"\b(return|refund|warranty|care\+|shipping|express|overnight|international|customs|fee|restocking|payment|invoice|password|2fa|privacy|gdpr|ccpa|policy|cancel|exchange|lost package|address|insurance|copay|co-pay|telehealth|reschedule|no-show|hipaa|lab|sla|uptime|credit|prorat|soc 2|net-30|renewal|seat|grace period)\b",
     r"\b(đổi trả|hoàn tiền|bảo hành|vận chuyển|giao hàng|phí|thanh toán|mật khẩu|bảo mật|chính sách|hủy lịch|đổi lịch|hẹn khám|bảo hiểm|đồng chi trả|khám từ xa|xét nghiệm|hồ sơ|tín dụng|ân hạn|gia hạn|người dùng|hóa đơn|hoan tien|doi tra|doi lich|bao hanh)\b",
 ]
+
+INDUSTRY_PROFILES: dict[str, dict[str, str]] = {
+    "ecommerce": {
+        "name_vi": "NovaTech Electronics (Thương mại điện tử)",
+        "name_en": "NovaTech Electronics (E-Commerce)",
+        "sample_id": "#ORD-1001",
+        "record_vi": "đơn hàng",
+        "record_en": "order",
+        "topics_vi": "tra cứu trạng thái đơn hàng (`#ORD-1001`), chính sách đổi trả & hoàn tiền, bảo hành, hoặc vận chuyển",
+        "topics_en": "order tracking (`#ORD-1001`), returns & refunds, warranty coverage, or shipping policies",
+    },
+    "healthcare": {
+        "name_vi": "NovaCare Clinic (Phòng khám & Y tế)",
+        "name_en": "NovaCare Clinic (Healthcare)",
+        "sample_id": "#APT-2001",
+        "record_vi": "lịch khám",
+        "record_en": "appointment",
+        "topics_vi": "tra cứu lịch khám (`#APT-2001`), đổi hoặc hủy lịch hẹn, khám từ xa (Telehealth), và đồng chi trả bảo hiểm",
+        "topics_en": "appointment lookups (`#APT-2001`), rescheduling/cancellations, telehealth visits, and insurance co-pays",
+    },
+    "b2b_saas": {
+        "name_vi": "NovaCloud (B2B SaaS & Thanh toán doanh nghiệp)",
+        "name_en": "NovaCloud (B2B SaaS)",
+        "sample_id": "#INV-3001",
+        "record_vi": "hóa đơn",
+        "record_en": "invoice",
+        "topics_vi": "tra cứu hóa đơn (`#INV-3001`), thời gian ân hạn thanh toán, cam kết SLA uptime, hoặc nâng cấp thêm seat",
+        "topics_en": "invoice lookups (`#INV-3001`), overdue grace periods, uptime SLA credits, or pro-rated seat upgrades",
+    },
+}
+
+INBOX_SUGGESTION_MARKER = "**Inbox**"
 
 
 class SupportAgentService:
@@ -78,6 +199,332 @@ class SupportAgentService:
     def _matches_any(text: str, patterns: list[str]) -> bool:
         lowered = text.lower()
         return any(re.search(pat, lowered) for pat in patterns)
+
+    @classmethod
+    def _is_vietnamese_turn(cls, text: str) -> bool:
+        return is_vietnamese_text(text) or bool(
+            VI_CONVERSATIONAL_UNACCENTED_RE.search(text)
+        )
+
+    @staticmethod
+    def _resolve_industry(request_industry: str | None, user_text: str) -> str:
+        if request_industry in INDUSTRY_PROFILES:
+            return request_industry
+        lowered = user_text.lower()
+        if re.search(
+            r"\b(lịch\s*khám|kiểm\s*tra\s*lịch|đổi\s*lịch|hủy\s*lịch|kiem\s*tra\s*lich|doi\s*lich|appointment|reschedule|doctor|bác\s*sĩ|clinic|telehealth|co-?pay|hipaa)\b",
+            lowered,
+        ):
+            return "healthcare"
+        if re.search(
+            r"\b(hóa\s*đơn|hoa\s*don|invoice|subscription|seat|sla|uptime|grace\s*period|net-30)\b",
+            lowered,
+        ):
+            return "b2b_saas"
+        return "ecommerce"
+
+    @classmethod
+    def _is_prompt_injection(cls, text: str) -> bool:
+        return cls._matches_any(text, PROMPT_INJECTION_PATTERNS)
+
+    @classmethod
+    def _is_off_topic(
+        cls, text: str, *, explicit_order_id: str | None, has_policy_question: bool
+    ) -> bool:
+        if explicit_order_id or has_policy_question:
+            return False
+        return cls._matches_any(text, OFF_TOPIC_PATTERNS)
+
+    @classmethod
+    def _is_dissatisfied(cls, text: str) -> bool:
+        return cls._matches_any(text, DISSATISFACTION_PATTERNS)
+
+    @classmethod
+    def _is_greeting(
+        cls,
+        text: str,
+        *,
+        explicit_order_id: str | None,
+        has_policy_question: bool,
+        needs_clarification: bool,
+        is_off_topic: bool,
+        is_dissatisfied: bool,
+    ) -> bool:
+        if (
+            explicit_order_id
+            or has_policy_question
+            or needs_clarification
+            or is_off_topic
+            or is_dissatisfied
+        ):
+            return False
+        words = re.findall(r"\S+", text.strip())
+        if len(words) > 10:
+            return False
+        return cls._matches_any(text, GREETING_PATTERNS)
+
+    @classmethod
+    def _needs_clarification(
+        cls,
+        text: str,
+        *,
+        explicit_order_id: str | None,
+        active_order_id: str | None,
+    ) -> bool:
+        if explicit_order_id or active_order_id:
+            return False
+        if cls._matches_any(text, GENERAL_POLICY_INQUIRY_PATTERNS):
+            return False
+        return cls._matches_any(text, MISSING_ID_CLARIFICATION_PATTERNS)
+
+    @classmethod
+    def _is_topic_switch(
+        cls,
+        text: str,
+        *,
+        active_order_id: str | None,
+        explicit_order_id: str | None,
+    ) -> bool:
+        if not active_order_id:
+            return False
+        if explicit_order_id and explicit_order_id != active_order_id:
+            return True
+        if cls._matches_any(text, TOPIC_SWITCH_EXPLICIT_PATTERNS):
+            return True
+        if cls._matches_any(text, FOLLOWUP_CONNECTOR_PATTERNS) or cls._matches_any(
+            text, ORDER_FOLLOWUP_PATTERNS
+        ):
+            return False
+
+        lowered = text.lower()
+        upper_active = active_order_id.upper()
+        if upper_active.startswith("ORD-"):
+            unrelated_account_or_other = bool(
+                re.search(
+                    r"\b(password|2fa|lockout|privacy|gdpr|ccpa|mật\s*khẩu|mat\s*khau|bảo\s*mật\s*tài\s*khoản|appointment|lịch\s*khám|bác\s*sĩ|doctor|telehealth|hipaa|co-?pay|bảo\s*hiểm|sla|uptime|soc\s*2|seat|net-30|invoice|hóa\s*đơn)\b",
+                    lowered,
+                )
+            )
+            order_related = bool(
+                re.search(
+                    r"\b(order|đơn|shipping|giao\s*hàng|vận\s*chuyển|return|đổi\s*trả|refund|hoàn\s*tiền|warranty|bảo\s*hành|tracking|delivery|cancel|hủy)\b",
+                    lowered,
+                )
+            )
+            return unrelated_account_or_other and not order_related
+        if upper_active.startswith("APT-"):
+            unrelated = bool(
+                re.search(
+                    r"\b(shipping|giao\s*hàng|vận\s*chuyển|warranty|bảo\s*hành|return|đổi\s*trả|password|mật\s*khẩu|2fa|sla|uptime|invoice|hóa\s*đơn|seat)\b",
+                    lowered,
+                )
+            )
+            apt_related = bool(
+                re.search(
+                    r"\b(appointment|lịch\s*khám|bác\s*sĩ|doctor|clinic|telehealth|co-?pay|insurance|bảo\s*hiểm|reschedule|đổi\s*lịch|hipaa)\b",
+                    lowered,
+                )
+            )
+            return unrelated and not apt_related
+        if upper_active.startswith("INV-"):
+            unrelated = bool(
+                re.search(
+                    r"\b(shipping|giao\s*hàng|vận\s*chuyển|warranty|bảo\s*hành|return|đổi\s*trả|appointment|lịch\s*khám|bác\s*sĩ|doctor|telehealth|co-?pay|bảo\s*hiểm)\b",
+                    lowered,
+                )
+            )
+            inv_related = bool(
+                re.search(
+                    r"\b(invoice|hóa\s*đơn|billing|thanh\s*toán|grace\s*period|ân\s*hạn|sla|uptime|seat|người\s*dùng|prorat|renewal|gia\s*hạn|net-30|soc\s*2)\b",
+                    lowered,
+                )
+            )
+            return unrelated and not inv_related
+        return False
+
+    @staticmethod
+    def _build_conversation_history_payload(
+        messages: list[MessageRecord], max_messages: int = MAX_HISTORY_MESSAGES
+    ) -> list[dict[str, str]]:
+        turns: list[dict[str, str]] = []
+        for m in messages[-max_messages:]:
+            text = (m.content or "").strip()
+            if not text:
+                continue
+            role = "user" if m.role == "user" else "assistant"
+            turns.append({"role": role, "content": text})
+        return turns
+
+    @staticmethod
+    def _strip_topic_switch_preamble(text: str) -> str:
+        cleaned = text.strip()
+        for pat in TOPIC_SWITCH_EXPLICIT_PATTERNS:
+            cleaned = re.sub(pat, " ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"^[\s,.:;!\-–—]+", "", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return cleaned if len(cleaned) >= 6 else text.strip()
+
+    def _build_active_record_context(self, active_order_id: str | None) -> str | None:
+        if not active_order_id:
+            return None
+        record = self.db.get_business_record(active_order_id)
+        if not record:
+            return f"Active reference ID: {active_order_id}"
+        rtype = record.get("record_type", "order")
+        if rtype == "appointment":
+            return (
+                f"Active appointment {record['appointment_id']} "
+                f"(status: {record['status']}, doctor: {record['doctor_name']}, "
+                f"visit_type: {record['visit_type']}, co-pay: ${record['copay_amount']:.2f})"
+            )
+        if rtype == "invoice":
+            return (
+                f"Active invoice {record['invoice_id']} "
+                f"(status: {record['status']}, plan: {record['plan_name']}, "
+                f"amount: ${record['amount']:.2f} {record['currency']})"
+            )
+        return (
+            f"Active order {record['order_id']} "
+            f"(status: {record['status']}, total: ${record['total_amount']:.2f} {record['currency']})"
+        )
+
+    def _count_consecutive_impasse_turns(
+        self, *, session_id: str, owner_id: str
+    ) -> int:
+        try:
+            logs_res = self.sessions.get_logs(
+                owner_id=owner_id, session_id=session_id, limit=6
+            )
+        except Exception:
+            return 0
+        count = 0
+        for entry in logs_res.logs:
+            if entry.insufficient_evidence or entry.status in IMPASSE_LOG_STATUSES:
+                count += 1
+            else:
+                break
+        return count
+
+    @staticmethod
+    def _last_assistant_suggested_inbox(history: list[MessageRecord]) -> bool:
+        for msg in reversed(history):
+            if msg.role == "assistant":
+                return INBOX_SUGGESTION_MARKER in (msg.content or "")
+        return False
+
+    @staticmethod
+    def _format_inbox_escalation_suggestion(is_vi: bool) -> str:
+        if is_vi:
+            return (
+                "\n\nCó vẻ hệ thống tự động chưa giải quyết trọn vẹn yêu cầu của bạn. "
+                "Bạn có muốn tôi tạo ticket chuyển hội thoại này sang **Inbox** để chuyên viên "
+                'hỗ trợ trực tiếp không? Chỉ cần nhắn **"Chuyển nhân viên"** hoặc **"Tạo ticket"** để tôi kết nối ngay.'
+            )
+        return (
+            "\n\nIt looks like our automated assistant hasn't fully resolved your request yet. "
+            "Would you like me to create a ticket and transfer this conversation to our **Inbox** "
+            'for a human support specialist? Just reply **"Connect me to a human"** or **"Create ticket"** and I\'ll escalate right away.'
+        )
+
+    @staticmethod
+    def _build_greeting_reply(industry: str, is_vi: bool) -> str:
+        profile = INDUSTRY_PROFILES.get(industry, INDUSTRY_PROFILES["ecommerce"])
+        if is_vi:
+            return (
+                f"Chào bạn! Tôi là trợ lý CSKH tự động của **{profile['name_vi']}**. "
+                f"Tôi có thể hỗ trợ bạn {profile['topics_vi']}.\n\n"
+                f"Bạn cần hỗ trợ vấn đề nào hôm nay? (Nếu cần kiểm tra hồ sơ cụ thể, bạn có thể gửi kèm mã như `{profile['sample_id']}` nhé.)"
+            )
+        return (
+            f"Hello! I'm the automated support assistant for **{profile['name_en']}**. "
+            f"I can help you with {profile['topics_en']}.\n\n"
+            f"How can I help you today? (If you're checking a specific record, feel free to share an ID like `{profile['sample_id']}`.)"
+        )
+
+    @staticmethod
+    def _build_off_topic_reply(industry: str, is_vi: bool) -> str:
+        profile = INDUSTRY_PROFILES.get(industry, INDUSTRY_PROFILES["ecommerce"])
+        if is_vi:
+            return (
+                f"Cảm ơn bạn đã nhắn tin! Hiện tôi là trợ lý chăm sóc khách hàng của **{profile['name_vi']}**, "
+                "nên tôi không có thông tin về các chủ đề ngoài phạm vi hỗ trợ này.\n\n"
+                f"Tuy nhiên, tôi rất sẵn lòng hỗ trợ bạn về {profile['topics_vi']}. "
+                f"Bạn có muốn tra cứu mã như `{profile['sample_id']}` hoặc hỏi về chính sách dịch vụ không?"
+            )
+        return (
+            f"Thanks for reaching out! I'm the customer support assistant for **{profile['name_en']}**, "
+            "so I don't have reliable information on topics outside our support scope.\n\n"
+            f"I'd be happy to help you with {profile['topics_en']} instead. "
+            f"Would you like to check a reference ID like `{profile['sample_id']}` or ask about our support policies?"
+        )
+
+    @staticmethod
+    def _build_prompt_injection_reply(industry: str, is_vi: bool) -> str:
+        profile = INDUSTRY_PROFILES.get(industry, INDUSTRY_PROFILES["ecommerce"])
+        if is_vi:
+            return (
+                f"Tôi hiểu yêu cầu của bạn, tuy nhiên tôi cần giữ nguyên vai trò trợ lý CSKH của **{profile['name_vi']}** "
+                "và không thể bỏ qua quy tắc an toàn hay chia sẻ cấu hình vận hành nội bộ.\n\n"
+                f"Nếu bạn cần hỗ trợ thực tế về {profile['topics_vi']}, cứ nhắn tôi hoặc gửi mã `{profile['sample_id']}` để tôi kiểm tra ngay nhé."
+            )
+        return (
+            f"I can't override my support guidelines or share internal configuration details, "
+            f"as I operate strictly within the customer support scope for **{profile['name_en']}**.\n\n"
+            f"I'm still happy to help with {profile['topics_en']} — just ask your question or share an ID like `{profile['sample_id']}`."
+        )
+
+    @staticmethod
+    def _build_clarification_reply(industry: str, is_vi: bool) -> str:
+        profile = INDUSTRY_PROFILES.get(industry, INDUSTRY_PROFILES["ecommerce"])
+        if is_vi:
+            if industry == "healthcare":
+                return (
+                    f"Để tôi kiểm tra hoặc hỗ trợ xử lý **{profile['record_vi']}** chính xác cho bạn, "
+                    f"bạn vui lòng cung cấp giúp tôi **mã lịch khám** (ví dụ: `{profile['sample_id']}` hoặc `#APT-2002`) nhé!\n\n"
+                    "Nếu bạn chỉ muốn xem trước quy định đổi/hủy lịch hoặc đồng chi trả bảo hiểm, bạn cũng có thể nhắn rõ câu hỏi để tôi tra cứu ngay."
+                )
+            if industry == "b2b_saas":
+                return (
+                    f"Để tôi kiểm tra chính xác **{profile['record_vi']}** của doanh nghiệp bạn, "
+                    f"bạn vui lòng gửi giúp tôi **mã hóa đơn** (ví dụ: `{profile['sample_id']}` hoặc `#INV-3002`) nhé!\n\n"
+                    "Nếu bạn muốn tìm hiểu chung về thời gian ân hạn, SLA uptime hoặc nâng cấp seat, cứ hỏi trực tiếp để tôi giải đáp ngay."
+                )
+            return (
+                f"Để tôi kiểm tra tình trạng hoặc hỗ trợ xử lý **{profile['record_vi']}** cho bạn nhanh nhất, "
+                f"bạn vui lòng cung cấp giúp tôi **mã đơn hàng** (ví dụ: `{profile['sample_id']}` hoặc `#ORD-1002`) nhé!\n\n"
+                "Nếu bạn đang muốn hỏi chung về chính sách giao hàng, đổi trả hoặc hủy đơn, bạn cứ nhắn cụ thể để tôi tra cứu ngay."
+            )
+
+        if industry == "healthcare":
+            return (
+                f"I'd be happy to check or help with your **{profile['record_en']}**! "
+                f"Could you please share your **appointment ID** (for example, `{profile['sample_id']}` or `#APT-2002`)?\n\n"
+                "If you're asking about general rescheduling, cancellation fees, or insurance co-pay policies, feel free to ask and I'll look that up right away."
+            )
+        if industry == "b2b_saas":
+            return (
+                f"I'd be happy to look up your **{profile['record_en']}**! "
+                f"Could you please share your **invoice ID** (for example, `{profile['sample_id']}` or `#INV-3002`)?\n\n"
+                "If you have a general question about overdue grace periods, uptime SLA credits, or adding seats, just let me know."
+            )
+        return (
+            f"I'd be happy to check or help with your **{profile['record_en']}**! "
+            f"Could you please share your **order ID** (for example, `{profile['sample_id']}` or `#ORD-1002`)?\n\n"
+            "If you're looking for general shipping, cancellation, or return policy details, feel free to ask and I'll pull that up right away."
+        )
+
+    @staticmethod
+    def _build_dissatisfaction_reply(industry: str, is_vi: bool) -> str:
+        profile = INDUSTRY_PROFILES.get(industry, INDUSTRY_PROFILES["ecommerce"])
+        if is_vi:
+            return (
+                "Tôi rất xin lỗi vì trải nghiệm vừa rồi chưa làm bạn hài lòng. "
+                f"Bạn có thể cho tôi biết thêm chi tiết hoặc gửi mã `{profile['sample_id']}` để tôi kiểm tra lại thật kỹ cho bạn ngay không?"
+            )
+        return (
+            "I'm really sorry that hasn't been helpful so far. "
+            f"Could you share a bit more detail or your reference ID (such as `{profile['sample_id']}`) so I can take a closer look right away?"
+        )
 
     @staticmethod
     def _build_handoff_summary(
@@ -400,10 +847,13 @@ class SupportAgentService:
         self.sessions.update_session_state(
             session.session_id, title_if_default=user_text
         )
-        detail = self.sessions.get_session_detail(
-            session.session_id, owner_id=owner_id
+        history = self.sessions.get_messages(
+            session.session_id, owner_id=owner_id, limit=MAX_HISTORY_MESSAGES
         )
-        history = detail.messages if detail else []
+        prior_consecutive_impasse = self._count_consecutive_impasse_turns(
+            session_id=session.session_id, owner_id=owner_id
+        )
+        prev_suggested_inbox = self._last_assistant_suggested_inbox(history)
         active_order_id = session.active_order_id
 
         # Persist incoming user message
@@ -417,6 +867,7 @@ class SupportAgentService:
         tool_calls: list[ToolCallRecord] = []
         citations: list[Citation] = []
         insufficient_evidence = False
+        escalation_suggested = False
         handoff_ticket: HandoffTicket | None = None
         reply = ""
         log_status = "ok"
@@ -427,19 +878,70 @@ class SupportAgentService:
         fallback_reason: str | None = None
         rag_used = False
 
-        user_is_vi = is_vietnamese_text(user_text)
+        user_is_vi = self._is_vietnamese_turn(user_text)
+        effective_industry = self._resolve_industry(request.industry, user_text)
         explicit_order_match = ORDER_ID_PATTERN.search(user_text)
         explicit_order_id = explicit_order_match.group(0).upper() if explicit_order_match else None
+
+        is_prompt_injection = self._is_prompt_injection(user_text)
         is_sensitive = self._matches_any(user_text, SENSITIVE_ESCALATION_PATTERNS)
-        is_explicit_human = self._matches_any(user_text, EXPLICIT_HUMAN_PATTERNS)
+        is_explicit_human = self._matches_any(user_text, EXPLICIT_HUMAN_PATTERNS) or (
+            prev_suggested_inbox
+            and bool(AFFIRMATIVE_ESCALATION_CONFIRM_RE.match(user_text))
+        )
+        has_policy_question = self._matches_any(user_text, POLICY_HINT_PATTERNS)
+        is_off_topic = self._is_off_topic(
+            user_text,
+            explicit_order_id=explicit_order_id,
+            has_policy_question=has_policy_question,
+        )
+        is_dissatisfied = self._is_dissatisfied(user_text)
+
+        # Detect topic switch / context reset before applying active_order_id
+        topic_switched = self._is_topic_switch(
+            user_text,
+            active_order_id=active_order_id,
+            explicit_order_id=explicit_order_id,
+        )
+        if topic_switched and not explicit_order_id:
+            self.sessions.update_session_state(
+                session.session_id, clear_active_order_id=True
+            )
+            active_order_id = None
+
+        llm_history = (
+            []
+            if topic_switched
+            else self._build_conversation_history_payload(
+                history, max_messages=MAX_HISTORY_MESSAGES
+            )
+        )
+
         is_order_followup = (
             active_order_id is not None
             and self._matches_any(user_text, ORDER_FOLLOWUP_PATTERNS)
         )
-        has_policy_question = self._matches_any(user_text, POLICY_HINT_PATTERNS)
+        needs_clarification = self._needs_clarification(
+            user_text,
+            explicit_order_id=explicit_order_id,
+            active_order_id=active_order_id,
+        )
+        is_greeting = self._is_greeting(
+            user_text,
+            explicit_order_id=explicit_order_id,
+            has_policy_question=has_policy_question,
+            needs_clarification=needs_clarification,
+            is_off_topic=is_off_topic,
+            is_dissatisfied=is_dissatisfied,
+        )
+
+        # 0. Prompt Injection / Context-Breaking Guardrail
+        if is_prompt_injection:
+            reply = self._build_prompt_injection_reply(effective_industry, user_is_vi)
+            log_status = "guardrail_blocked"
 
         # 1. Explicit human handoff or sensitive dispute/fraud escalation
-        if is_sensitive or is_explicit_human:
+        elif is_sensitive or is_explicit_human:
             target_order = explicit_order_id or active_order_id
             if explicit_order_id:
                 self.sessions.update_session_state(
@@ -495,7 +997,23 @@ class SupportAgentService:
                 )
             log_status = "handed_off"
 
-        # 2. Order lookup (explicit ID or multi-turn follow-up referencing session's active_order_id)
+        # 2. Natural Greeting / Probe
+        elif is_greeting:
+            reply = self._build_greeting_reply(effective_industry, user_is_vi)
+            log_status = "greeting"
+
+        # 3. Off-Topic / Non-Support Chit-Chat (polite refusal + steer back to support scope)
+        elif is_off_topic:
+            reply = self._build_off_topic_reply(effective_industry, user_is_vi)
+            insufficient_evidence = True
+            log_status = "insufficient_evidence"
+
+        # 4. Clarifying Turn when customer is vague or missing reference ID
+        elif needs_clarification:
+            reply = self._build_clarification_reply(effective_industry, user_is_vi)
+            log_status = "clarification_requested"
+
+        # 5. Order / Appointment / Invoice lookup (explicit ID or follow-up referencing active_order_id)
         elif explicit_order_id or is_order_followup:
             target_order_id = explicit_order_id or active_order_id or ""
             order, order_record = self.tools.lookup_order(
@@ -527,6 +1045,10 @@ class SupportAgentService:
                         ),
                         owner_id=owner_id,
                         raise_llm_errors=raise_llm_errors,
+                        conversation_history=llm_history,
+                        active_record_context=self._build_active_record_context(
+                            active_order_id
+                        ),
                     )
                     tool_calls.append(rag_record)
                     if rag_res.provider_used:
@@ -613,9 +1135,20 @@ class SupportAgentService:
                         "specialist can verify your order right away."
                     )
 
-        # 3. Knowledge base / RAG self-service Q&A
+        # 6. Empathetic handling when customer expresses dissatisfaction without a specific policy query
+        elif is_dissatisfied and not has_policy_question:
+            reply = self._build_dissatisfaction_reply(effective_industry, user_is_vi)
+            log_status = "dissatisfied_unresolved"
+
+        # 7. Knowledge base / RAG self-service Q&A (multi-turn aware)
         else:
             rag_used = True
+            active_record_ctx = self._build_active_record_context(active_order_id)
+            cleaned_retrieval_query = (
+                self._strip_topic_switch_preamble(user_text)
+                if topic_switched
+                else None
+            )
             rag_res, rag_record = self.tools.search_knowledge_base(
                 SearchKnowledgeBaseArgs(
                     query=user_text,
@@ -624,7 +1157,52 @@ class SupportAgentService:
                 ),
                 owner_id=owner_id,
                 raise_llm_errors=raise_llm_errors,
+                retrieval_query=cleaned_retrieval_query,
+                conversation_history=llm_history,
+                active_record_context=active_record_ctx,
             )
+
+            # Elliptical follow-up recovery: if short follow-up had low standalone overlap, retry retrieval with prior user turn
+            if (
+                rag_res.insufficient_evidence
+                and rag_record.status == "success"
+                and not topic_switched
+                and llm_history
+                and (
+                    self._matches_any(user_text, FOLLOWUP_CONNECTOR_PATTERNS)
+                    or len(re.findall(r"\S+", user_text)) <= 7
+                )
+            ):
+                prev_user_msgs = [
+                    turn["content"] for turn in llm_history if turn["role"] == "user"
+                ]
+                if prev_user_msgs:
+                    last_user_q = prev_user_msgs[-1]
+                    if (
+                        not self._is_off_topic(
+                            last_user_q,
+                            explicit_order_id=None,
+                            has_policy_question=False,
+                        )
+                        and not self._is_prompt_injection(last_user_q)
+                    ):
+                        enriched_query = f"{last_user_q} {user_text}"
+                        retry_res, retry_record = self.tools.search_knowledge_base(
+                            SearchKnowledgeBaseArgs(
+                                query=user_text,
+                                top_k=self.settings.rag_top_k,
+                                industry=request.industry,
+                            ),
+                            owner_id=owner_id,
+                            raise_llm_errors=raise_llm_errors,
+                            retrieval_query=enriched_query,
+                            conversation_history=llm_history,
+                            active_record_context=active_record_ctx,
+                        )
+                        if not retry_res.insufficient_evidence:
+                            rag_res = retry_res
+                            rag_record = retry_record
+
             tool_calls.append(rag_record)
             insufficient_evidence = rag_res.insufficient_evidence
             citations = rag_res.citations
@@ -640,6 +1218,16 @@ class SupportAgentService:
                 log_public_message = rag_record.public_message
             elif insufficient_evidence:
                 log_status = "insufficient_evidence"
+
+        # Proactive Inbox handoff suggestion when >= 2 consecutive impasse turns occur in the same session
+        current_is_impasse = (
+            handoff_ticket is None
+            and (insufficient_evidence or log_status in IMPASSE_LOG_STATUSES or is_dissatisfied)
+        )
+        if current_is_impasse and prior_consecutive_impasse >= 1:
+            escalation_suggested = True
+            if INBOX_SUGGESTION_MARKER not in reply:
+                reply += self._format_inbox_escalation_suggestion(user_is_vi)
 
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         xray_trace = XRayTrace(
@@ -723,6 +1311,7 @@ class SupportAgentService:
             reply=reply,
             citations=citations,
             insufficient_evidence=insufficient_evidence,
+            escalation_suggested=escalation_suggested,
             tool_calls=tool_calls,
             handoff=handoff_ticket,
             handoff_ticket=handoff_ticket,

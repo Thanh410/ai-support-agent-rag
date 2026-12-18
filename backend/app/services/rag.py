@@ -7,7 +7,7 @@ import logging
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 
 from pypdf import PdfReader
 
@@ -687,9 +687,20 @@ class RAGService:
         *,
         industry: str | None = None,
         owner_id: str | None = None,
+        retrieval_query: str | None = None,
+        conversation_history: Sequence[dict[str, str]] | None = None,
+        active_record_context: str | None = None,
     ) -> RagQueryResponse:
+        effective_search_query = (
+            retrieval_query.strip()
+            if retrieval_query and retrieval_query.strip()
+            else query
+        )
         search_res = self.search(
-            query=query, top_k=top_k, industry=industry, owner_id=owner_id
+            query=effective_search_query,
+            top_k=top_k,
+            industry=industry,
+            owner_id=owner_id,
         )
         top_score = search_res.results[0].score if search_res.results else 0.0
 
@@ -723,7 +734,12 @@ class RAGService:
             c for c in search_res.results if c.score >= min_cite_score
         ] or [search_res.results[0]]
 
-        gen_result = self.llm.generate_rag_answer_with_metadata(query, relevant_chunks)
+        gen_result = self.llm.generate_rag_answer_with_metadata(
+            query,
+            relevant_chunks,
+            conversation_history=conversation_history,
+            active_record_context=active_record_context,
+        )
         citations = [
             Citation(
                 doc_id=c.doc_id,

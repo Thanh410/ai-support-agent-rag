@@ -102,6 +102,7 @@ export interface ChatResponse {
   reply: string;
   citations: Citation[];
   insufficient_evidence: boolean;
+  escalation_suggested?: boolean;
   tool_calls: ToolCallRecord[];
   handoff: HandoffTicket | null;
   handoff_ticket?: HandoffTicket | null;
@@ -141,6 +142,7 @@ export interface MessageRecord {
   citations: Citation[];
   tool_calls: ToolCallRecord[];
   insufficient_evidence: boolean;
+  escalation_suggested?: boolean;
   handoff: HandoffTicket | null;
   request_id: string | null;
   provider_used?: string | null;

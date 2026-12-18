@@ -61,6 +61,8 @@ interface Translations {
     handoffTitle: string;
     handoffReason: string;
     handoffSummary: string;
+    escalateToInboxCta: string;
+    escalateToInboxPrompt: string;
     agentThinking: string;
     inputPlaceholderByIndustry: Record<IndustryId, string>;
     sendBtn: string;
@@ -241,6 +243,8 @@ const EN_TRANSLATIONS: Translations = {
     handoffTitle: "Support Ticket Created",
     handoffReason: "Reason",
     handoffSummary: "Summary",
+    escalateToInboxCta: "Create ticket & transfer to Inbox",
+    escalateToInboxPrompt: "Create ticket and connect me to a human support specialist.",
     agentThinking: "Thinking…",
     inputPlaceholderByIndustry: {
       ecommerce: "Ask about policies, check order ORD-1001, or request an agent…",
@@ -482,6 +486,8 @@ const VI_TRANSLATIONS: Translations = {
     handoffTitle: "Đã tạo Ticket hỗ trợ",
     handoffReason: "Lý do",
     handoffSummary: "Tóm tắt",
+    escalateToInboxCta: "Tạo ticket chuyển nhân viên (Inbox)",
+    escalateToInboxPrompt: "Tạo ticket chuyển nhân viên hỗ trợ trực tiếp giúp tôi.",
     agentThinking: "Đang xử lý…",
     inputPlaceholderByIndustry: {
       ecommerce: "Hỏi chính sách đổi trả, tra đơn ORD-1001, hoặc gặp nhân viên…",

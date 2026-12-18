@@ -531,6 +531,7 @@ export function SupportChatTab({
                     citations: finalResp.citations,
                     tool_calls: finalResp.tool_calls,
                     insufficient_evidence: finalResp.insufficient_evidence,
+                    escalation_suggested: Boolean(finalResp.escalation_suggested),
                     handoff: resolvedHandoff,
                     request_id: finalResp.request_id,
                     provider_used:
@@ -1105,6 +1106,29 @@ export function SupportChatTab({
                             })}
                           </div>
                         )}
+
+                        {!msg.handoff &&
+                          (msg.escalation_suggested ||
+                            msg.content.includes("**Inbox**")) &&
+                          streamingMessageId !== msg.id && (
+                            <div
+                              className="mt-2.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                disabled={sending}
+                                onClick={() =>
+                                  void handleSend(t.chat.escalateToInboxPrompt)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                              >
+                                <Headphones className="h-3.5 w-3.5" />
+                                <span>{t.chat.escalateToInboxCta}</span>
+                                <ArrowRight className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
 
                         {msg.handoff && (
                           <div

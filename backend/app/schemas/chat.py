@@ -82,6 +82,7 @@ class ChatResponse(BaseModel):
     reply: str
     citations: list[Citation] = Field(default_factory=list)
     insufficient_evidence: bool = False
+    escalation_suggested: bool = False
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     handoff: HandoffTicket | None = None
     handoff_ticket: HandoffTicket | None = None

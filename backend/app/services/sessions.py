@@ -263,6 +263,68 @@ class SessionService:
             feedback=feedback,
         )
 
+    def get_messages(
+        self,
+        session_id: str,
+        *,
+        owner_id: str,
+        limit: int = 12,
+    ) -> list[MessageRecord]:
+        """Return the most recent `limit` messages for a session (chronological, owner-isolated)."""
+        safe_limit = max(1, min(int(limit), 50))
+        with self.db.connection() as conn:
+            sess_row = conn.execute(
+                "SELECT owner_id FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if sess_row is None:
+                return []
+            if sess_row["owner_id"] != owner_id:
+                raise SessionAccessDeniedError(
+                    f"Access denied to session '{session_id}'."
+                )
+            msg_rows = conn.execute(
+                """
+                SELECT * FROM messages
+                WHERE session_id = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (session_id, safe_limit),
+            ).fetchall()
+
+        messages: list[MessageRecord] = []
+        for m in reversed(msg_rows):
+            raw_xray = m["xray_trace_json"] if "xray_trace_json" in m.keys() else None
+            xray_obj: XRayTrace | None = None
+            if raw_xray:
+                try:
+                    xray_obj = XRayTrace(**json.loads(raw_xray))
+                except Exception:
+                    xray_obj = None
+            messages.append(
+                MessageRecord(
+                    id=m["id"],
+                    session_id=m["session_id"],
+                    role=m["role"],
+                    content=m["content"],
+                    citations=[Citation(**c) for c in json.loads(m["citations_json"])],
+                    tool_calls=[
+                        ToolCallRecord(**t) for t in json.loads(m["tool_calls_json"])
+                    ],
+                    insufficient_evidence=bool(m["insufficient_evidence"]),
+                    handoff=HandoffTicket(**json.loads(m["handoff_json"]))
+                    if m["handoff_json"]
+                    else None,
+                    request_id=m["request_id"],
+                    provider_used=xray_obj.provider_used if xray_obj else None,
+                    fallback_from=xray_obj.fallback_from if xray_obj else None,
+                    fallback_reason=xray_obj.fallback_reason if xray_obj else None,
+                    xray_trace=xray_obj,
+                    created_at=m["created_at"],
+                )
+            )
+        return messages
+
     def submit_feedback(
         self,
         *,
@@ -389,12 +451,18 @@ class SessionService:
         session_id: str,
         *,
         active_order_id: str | None = None,
+        clear_active_order_id: bool = False,
         status: str | None = None,
         title_if_default: str | None = None,
     ) -> None:
         now = utc_now_iso()
         with self.db.connection() as conn:
-            if active_order_id is not None:
+            if clear_active_order_id:
+                conn.execute(
+                    "UPDATE sessions SET active_order_id = NULL, updated_at = ? WHERE session_id = ?",
+                    (now, session_id),
+                )
+            elif active_order_id is not None:
                 conn.execute(
                     "UPDATE sessions SET active_order_id = ?, updated_at = ? WHERE session_id = ?",
                     (active_order_id, now, session_id),

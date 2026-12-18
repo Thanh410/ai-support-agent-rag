@@ -4,7 +4,7 @@ import concurrent.futures
 import json
 import logging
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from app.db import Database
 from app.schemas.chat import HandoffTicket
@@ -200,6 +200,9 @@ class ToolExecutor:
         *,
         owner_id: str | None = None,
         raise_llm_errors: bool = False,
+        retrieval_query: str | None = None,
+        conversation_history: Sequence[dict[str, str]] | None = None,
+        active_record_context: str | None = None,
     ) -> tuple[RagQueryResponse, ToolCallRecord]:
         validated = SearchKnowledgeBaseArgs.model_validate(args.model_dump())
         started = time.perf_counter()
@@ -209,6 +212,9 @@ class ToolExecutor:
                 top_k=validated.top_k,
                 industry=validated.industry,
                 owner_id=owner_id,
+                retrieval_query=retrieval_query,
+                conversation_history=conversation_history,
+                active_record_context=active_record_context,
             )
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             summary = (
