@@ -5,22 +5,30 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Copy,
   FileText,
   Inbox,
   Loader2,
   RefreshCw,
   Send,
+  Webhook,
+  X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { HandoffTicket, MessageRecord } from "@/types/api";
+import type {
+  HandoffTicket,
+  HandoffWebhookResponse,
+  MessageRecord,
+  WebhookTargetType,
+} from "@/types/api";
 
 interface SupportInboxTabProps {
   onPendingCountChange: (pendingCount: number) => void;
   onDataChanged: () => void;
 }
 
-type QueueFilter = "pending" | "resolved";
+type QueueFilter = "all" | "pending" | "resolved";
 
 export function SupportInboxTab({
   onPendingCountChange,
@@ -28,7 +36,7 @@ export function SupportInboxTab({
 }: SupportInboxTabProps) {
   const { t } = useI18n();
 
-  const [filter, setFilter] = useState<QueueFilter>("pending");
+  const [filter, setFilter] = useState<QueueFilter>("all");
   const [tickets, setTickets] = useState<HandoffTicket[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [resolvedCount, setResolvedCount] = useState(0);
@@ -44,6 +52,17 @@ export function SupportInboxTab({
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+
+  // Webhook export panel state
+  const [webhookOpen, setWebhookOpen] = useState(false);
+  const [webhookTargetType, setWebhookTargetType] =
+    useState<WebhookTargetType>("n8n");
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [sendingWebhook, setSendingWebhook] = useState(false);
+  const [webhookResult, setWebhookResult] =
+    useState<HandoffWebhookResponse | null>(null);
+  const [webhookError, setWebhookError] = useState<string | null>(null);
+  const [copiedPayload, setCopiedPayload] = useState(false);
 
   const fetchConversation = useCallback(async (sessionId: string | null) => {
     if (!sessionId) {
@@ -159,7 +178,44 @@ export function SupportInboxTab({
     setShowCitations(false);
     setBanner(null);
     setError(null);
+    setWebhookResult(null);
+    setWebhookError(null);
+    setCopiedPayload(false);
     void fetchConversation(tk.session_id);
+  };
+
+  const handleSendWebhook = async () => {
+    if (!selectedTicket || sendingWebhook) return;
+    setSendingWebhook(true);
+    setWebhookError(null);
+    setWebhookResult(null);
+    setCopiedPayload(false);
+    try {
+      const res = await api.sendHandoffWebhook(selectedTicket.ticket_id, {
+        targetUrl: webhookUrl.trim() || undefined,
+        targetType: webhookTargetType,
+      });
+      setWebhookResult(res);
+    } catch (err) {
+      setWebhookError(
+        err instanceof Error ? err.message : "Failed to dispatch webhook"
+      );
+    } finally {
+      setSendingWebhook(false);
+    }
+  };
+
+  const handleCopyPayload = async () => {
+    if (!webhookResult) return;
+    try {
+      await navigator.clipboard.writeText(
+        JSON.stringify(webhookResult.payload, null, 2)
+      );
+      setCopiedPayload(true);
+      window.setTimeout(() => setCopiedPayload(false), 1800);
+    } catch {
+      // Ignore clipboard write errors in restricted contexts.
+    }
   };
 
   const handleFilterChange = (nextFilter: QueueFilter) => {
@@ -232,11 +288,22 @@ export function SupportInboxTab({
             </button>
           </div>
 
-          <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
+          <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5">
+            <button
+              type="button"
+              onClick={() => handleFilterChange("all")}
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                filter === "all"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {t.inbox.allFilter(pendingCount + resolvedCount)}
+            </button>
             <button
               type="button"
               onClick={() => handleFilterChange("pending")}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
                 filter === "pending"
                   ? "bg-white text-slate-900 shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
@@ -247,7 +314,7 @@ export function SupportInboxTab({
             <button
               type="button"
               onClick={() => handleFilterChange("resolved")}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
                 filter === "resolved"
                   ? "bg-white text-slate-900 shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
@@ -265,7 +332,9 @@ export function SupportInboxTab({
             </div>
           ) : tickets.length === 0 ? (
             <div className="px-4 py-12 text-center text-xs text-slate-500">
-              {filter === "pending"
+              {filter === "all"
+                ? t.inbox.emptyAll
+                : filter === "pending"
                 ? t.inbox.emptyPending
                 : t.inbox.emptyResolved}
             </div>
@@ -338,10 +407,150 @@ export function SupportInboxTab({
                   </span>
                 )}
               </div>
-              <span className="font-mono text-[11px] text-slate-400">
-                {selectedTicket.session_id}
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWebhookOpen((prev) => !prev);
+                    setWebhookError(null);
+                  }}
+                  aria-expanded={webhookOpen}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                    webhookOpen
+                      ? "border-blue-200 bg-blue-50 text-blue-700"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <Webhook className="h-3.5 w-3.5" />
+                  <span>{t.inbox.webhookBtn}</span>
+                </button>
+                <span className="hidden font-mono text-[11px] text-slate-400 sm:inline">
+                  {selectedTicket.session_id}
+                </span>
+              </div>
             </div>
+
+            {/* Compact Collapsible Webhook Export Panel */}
+            {webhookOpen && (
+              <div className="border-b border-slate-200/80 bg-slate-50/75 px-5 py-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                    <Webhook className="h-3.5 w-3.5 text-blue-600" />
+                    <span>{t.inbox.webhookTitle}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWebhookOpen(false)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-200/60 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {t.inbox.webhookSandboxHint}
+                </p>
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <select
+                    value={webhookTargetType}
+                    onChange={(e) =>
+                      setWebhookTargetType(e.target.value as WebhookTargetType)
+                    }
+                    aria-label={t.inbox.webhookTargetLabel}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
+                  >
+                    <option value="n8n">n8n</option>
+                    <option value="crm">CRM</option>
+                    <option value="slack">Slack</option>
+                    <option value="custom">Custom</option>
+                  </select>
+
+                  <input
+                    type="url"
+                    value={webhookUrl}
+                    onChange={(e) => setWebhookUrl(e.target.value)}
+                    placeholder={t.inbox.webhookUrlPlaceholder}
+                    disabled={sendingWebhook}
+                    className="min-w-[200px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                  />
+
+                  <button
+                    type="button"
+                    disabled={sendingWebhook}
+                    onClick={() => void handleSendWebhook()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {sendingWebhook ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {sendingWebhook
+                        ? t.inbox.webhookSendingBtn
+                        : t.inbox.webhookSendBtn}
+                    </span>
+                  </button>
+                </div>
+
+                {webhookError && (
+                  <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-600" />
+                    <span>{webhookError}</span>
+                  </div>
+                )}
+
+                {webhookResult && (
+                  <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                            webhookResult.delivered
+                              ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                              : "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
+                          }`}
+                        >
+                          {webhookResult.mode === "sandbox"
+                            ? t.inbox.webhookSandboxBadge
+                            : t.inbox.webhookLiveBadge}
+                          {webhookResult.status_code
+                            ? ` · HTTP ${webhookResult.status_code}`
+                            : ""}
+                        </span>
+                        <span className="text-[11px] text-slate-600">
+                          {webhookResult.message}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPayload()}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100"
+                      >
+                        {copiedPayload ? (
+                          <Check className="h-3 w-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>
+                          {copiedPayload
+                            ? t.inbox.webhookCopiedBtn
+                            : t.inbox.webhookCopyBtn}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="mt-2 text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                      {t.inbox.webhookPayloadLabel}
+                    </div>
+                    <pre className="thin-scrollbar mt-1 max-h-40 overflow-auto rounded-lg border border-slate-100 bg-slate-50 p-2.5 font-mono text-[10px] leading-relaxed text-slate-700">
+                      {JSON.stringify(webhookResult.payload, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
 
             {banner && (
               <div className="mx-5 mt-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">

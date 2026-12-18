@@ -72,6 +72,19 @@ export interface HandoffActionResponse {
   appended_message: MessageRecord | null;
 }
 
+export type WebhookTargetType = "n8n" | "crm" | "slack" | "custom";
+
+export interface HandoffWebhookResponse {
+  ticket_id: string;
+  mode: "sandbox" | "live";
+  delivered: boolean;
+  status_code: number | null;
+  target_url: string | null;
+  message: string;
+  payload: Record<string, unknown>;
+  sent_at: string;
+}
+
 export interface XRayTrace {
   provider_configured: string;
   provider_used: string;
@@ -99,6 +112,15 @@ export interface ChatResponse {
   latency_ms: number;
 }
 
+export interface SessionFeedbackRecord {
+  id: string;
+  session_id: string;
+  message_id: string | null;
+  rating: "up" | "down";
+  comment: string | null;
+  created_at: string;
+}
+
 export interface SessionSummary {
   session_id: string;
   title: string;
@@ -106,6 +128,7 @@ export interface SessionSummary {
   status: string;
   message_count: number;
   handoff_count: number;
+  latest_feedback?: "up" | "down" | null;
   created_at: string;
   updated_at: string;
 }
@@ -131,6 +154,7 @@ export interface SessionDetailResponse {
   session: SessionSummary;
   messages: MessageRecord[];
   handoff_tickets: HandoffTicket[];
+  feedback?: SessionFeedbackRecord[];
 }
 
 export interface DocumentInfo {
@@ -152,6 +176,29 @@ export interface DocumentListResponse {
 
 export interface DocumentUploadResponse {
   document: DocumentInfo;
+  message: string;
+}
+
+export interface DocumentChunkItem {
+  id: string;
+  doc_id: string;
+  chunk_index: number;
+  char_start: number;
+  char_end: number;
+  content: string;
+}
+
+export interface DocumentChunksResponse {
+  document: DocumentInfo;
+  chunks: DocumentChunkItem[];
+  total_chunks: number;
+}
+
+export interface DocumentDeleteResponse {
+  deleted: boolean;
+  doc_id: string;
+  filename: string;
+  deleted_chunks: number;
   message: string;
 }
 

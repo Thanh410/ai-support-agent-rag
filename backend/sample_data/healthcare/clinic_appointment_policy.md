@@ -14,3 +14,9 @@ For scheduled telehealth appointments, a secure HIPAA-compliant video link is em
 
 ## Lab Results and HIPAA Medical Records
 Routine bloodwork and diagnostic lab results are posted to the NovaCare Patient Portal within 2 to 3 business days after collection, along with physician review notes. Official copies of medical records can be requested under HIPAA authorization and are delivered electronically free of charge within 5 business days.
+
+## Chính sách đặt lịch, đổi lịch và hủy lịch khám (Tiếng Việt)
+Phòng khám NovaCare nhận khám chuyên khoa trực tiếp và khám từ xa (telehealth) từ thứ Hai đến thứ Bảy, 8:00 đến 18:00; bệnh nhân mới vui lòng đến trước giờ hẹn 15 phút kèm giấy tờ tùy thân có ảnh và thẻ bảo hiểm y tế (mã lịch hẹn dạng `APT-2001`). Bệnh nhân được đổi lịch khám hoặc hủy lịch khám miễn phí nếu thông báo trước ít nhất 24 giờ. Hủy muộn dưới 24 giờ hoặc vắng mặt không báo trước (no-show) chịu phí $35 (bảo hiểm không chi trả); nếu vắng mặt 3 lần trong 12 tháng có thể cần đặt cọc $50 có hoàn lại cho lần đặt tiếp theo.
+
+## Bảo hiểm y tế, đồng chi trả và khám từ xa (Tiếng Việt)
+NovaCare chấp nhận các gói bảo hiểm BlueCross BlueShield (PPO và HMO), Aetna, UnitedHealthcare, Cigna và Medicare Part B; quyền lợi bảo hiểm được kiểm tra trước giờ khám 48 giờ. Phí đồng chi trả (co-pay) khám chuyên khoa dao động từ $25 đến $40 tùy gói bảo hiểm và thanh toán tại quầy bằng thẻ tín dụng, thẻ ghi nợ, HSA hoặc FSA; bệnh nhân tự túc được giảm 20% khi thanh toán ngay trong ngày khám. Với lịch khám từ xa, liên kết video bảo mật chuẩn HIPAA được gửi qua email và SMS trước giờ hẹn 30 phút; kết quả xét nghiệm máu và chẩn đoán được cập nhật trên Cổng Bệnh nhân trong 2 đến 3 ngày làm việc và bản sao hồ sơ bệnh án HIPAA được gửi điện tử miễn phí trong 5 ngày làm việc.

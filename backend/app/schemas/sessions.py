@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from app.schemas.chat import HandoffTicket, XRayTrace
@@ -11,6 +13,21 @@ class SessionCreateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=120)
 
 
+class SessionFeedbackRequest(BaseModel):
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=1000)
+    message_id: str | None = Field(default=None, max_length=128)
+
+
+class SessionFeedbackRecord(BaseModel):
+    id: str
+    session_id: str
+    message_id: str | None = None
+    rating: Literal["up", "down"]
+    comment: str | None = None
+    created_at: str
+
+
 class SessionSummary(BaseModel):
     session_id: str
     title: str
@@ -18,6 +35,7 @@ class SessionSummary(BaseModel):
     status: str
     message_count: int = 0
     handoff_count: int = 0
+    latest_feedback: Literal["up", "down"] | None = None
     created_at: str
     updated_at: str
 
@@ -47,6 +65,7 @@ class SessionDetailResponse(BaseModel):
     session: SessionSummary
     messages: list[MessageRecord]
     handoff_tickets: list[HandoffTicket]
+    feedback: list[SessionFeedbackRecord] = Field(default_factory=list)
 
 
 class HandoffActionResponse(BaseModel):

@@ -323,6 +323,19 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_logs_session_id ON request_logs(session_id);
                 CREATE INDEX IF NOT EXISTS idx_logs_created_at ON request_logs(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS session_feedback (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    owner_id TEXT NOT NULL,
+                    message_id TEXT,
+                    rating TEXT NOT NULL CHECK (rating IN ('up', 'down')),
+                    comment TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_feedback_session_id ON session_feedback(session_id);
+                CREATE INDEX IF NOT EXISTS idx_feedback_owner_id ON session_feedback(owner_id);
                 """
             )
             self._ensure_column(

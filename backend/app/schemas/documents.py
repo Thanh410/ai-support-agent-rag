@@ -25,6 +25,29 @@ class DocumentListResponse(BaseModel):
     total_chunks: int
 
 
+class DocumentChunkItem(BaseModel):
+    id: str
+    doc_id: str
+    chunk_index: int
+    char_start: int
+    char_end: int
+    content: str
+
+
+class DocumentChunksResponse(BaseModel):
+    document: DocumentInfo
+    chunks: list[DocumentChunkItem]
+    total_chunks: int
+
+
+class DocumentDeleteResponse(BaseModel):
+    deleted: bool = True
+    doc_id: str
+    filename: str
+    deleted_chunks: int
+    message: str
+
+
 class Citation(BaseModel):
     doc_id: str
     filename: str

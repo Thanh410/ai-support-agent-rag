@@ -15,3 +15,9 @@ Once your order leaves our warehouse, a tracking number is automatically emailed
 
 ## Address Changes and Lost Packages
 Shipping addresses can only be updated while an order is in `processing` status before carrier pickup. Once an order is marked `in_transit`, address rerouting incurs a $15 carrier intercept fee and is not guaranteed. For packages marked delivered by the carrier but not received, wait 24 hours and report the missing parcel within 7 calendar days so we can file a lost package claim and send a replacement.
+
+## Chính sách vận chuyển và giao hàng (Tiếng Việt)
+NovaTech xử lý đơn hàng tiêu chuẩn trong vòng 1 ngày làm việc (từ thứ Hai đến thứ Sáu); đơn đặt trước 14:00 (EST) được gửi đi trong cùng ngày. Giao hàng tiêu chuẩn mất 3 đến 5 ngày làm việc, miễn phí cho đơn hàng trên $75 và phí cố định $7.99 cho đơn dưới $75. Giao hàng nhanh Express 2 ngày có phí $18.99 qua UPS hoặc FedEx, còn giao hỏa tốc qua đêm (Overnight) có phí $34.99 khi đặt trước 13:00 (EST).
+
+## Vận chuyển quốc tế, đổi địa chỉ và thất lạc kiện hàng (Tiếng Việt)
+Đơn hàng quốc tế được giao tới hơn 40 quốc gia qua DHL Express trong 6 đến 12 ngày làm việc; khách hàng chịu thuế nhập khẩu, VAT và phí thông quan tại nước đến. Khách hàng chỉ có thể đổi địa chỉ giao hàng miễn phí khi đơn còn ở trạng thái `processing`; khi đơn đã `in_transit`, yêu cầu chuyển hướng chịu phí $15 từ hãng vận chuyển và không đảm bảo thành công. Nếu kiện hàng báo đã giao nhưng chưa nhận được, vui lòng chờ 24 giờ và báo mất hàng trong vòng 7 ngày để được gửi bù sản phẩm mới.

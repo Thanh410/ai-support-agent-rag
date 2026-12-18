@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import struct
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -268,23 +269,191 @@ SYNONYM_MAP: dict[str, str] = {
     "renewals": "renewal",
 }
 
+VIETNAMESE_DIACRITICS_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    re.IGNORECASE,
+)
+
+VIETNAMESE_UNACCENTED_HINT_RE = re.compile(
+    r"\b("
+    r"chinh sach|hoan tien|doi tra|don hang|lich kham|doi lich|huy lich|"
+    r"hoa don|bao hanh|van chuyen|giao hang|nhan vien|khieu nai|bao hiem|"
+    r"dong chi tra|tu van|kiem tra|tra cuu|an han|cam ket|tin dung|"
+    r"mat khau|tai khoan|thanh toan|nguoi dung|gia han"
+    r")\b",
+    re.IGNORECASE,
+)
+
+VI_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "và",
+        "của",
+        "là",
+        "có",
+        "được",
+        "cho",
+        "với",
+        "trong",
+        "không",
+        "tôi",
+        "bạn",
+        "các",
+        "một",
+        "những",
+        "này",
+        "khi",
+        "để",
+        "về",
+        "từ",
+        "theo",
+        "tại",
+        "như",
+        "hoặc",
+        "nhưng",
+        "nếu",
+        "thì",
+        "đã",
+        "sẽ",
+        "đang",
+        "bị",
+        "ra",
+        "vào",
+        "ở",
+        "làm",
+        "sao",
+        "bao",
+        "nhiêu",
+        "nào",
+        "gì",
+        "vui",
+        "lòng",
+        "xin",
+        "cảm",
+        "ơn",
+        "ạ",
+        "nhé",
+        "nha",
+        "ơi",
+        "cần",
+        "muốn",
+        "giúp",
+        "em",
+        "anh",
+        "chị",
+        "mình",
+        "chúng",
+        "ta",
+        "họ",
+        "nó",
+        "đó",
+        "đây",
+        "kia",
+        "còn",
+        "rất",
+        "lại",
+        "cũng",
+        "thế",
+        "nên",
+        "vì",
+        "hay",
+        "cả",
+        "vẫn",
+        "qua",
+        "sau",
+        "trước",
+        "cùng",
+        "đến",
+        "tới",
+        "nhiều",
+        "hơn",
+        "nhất",
+        "trên",
+        "dưới",
+        "bằng",
+        "chỉ",
+        "phải",
+        "vậy",
+        "thể",
+    }
+)
+
+
+VI_UNACCENTED_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "va",
+        "cua",
+        "la",
+        "co",
+        "duoc",
+        "cho",
+        "voi",
+        "trong",
+        "khong",
+        "toi",
+        "ban",
+        "cac",
+        "mot",
+        "nhung",
+        "nay",
+        "khi",
+        "de",
+        "ve",
+        "tu",
+        "theo",
+        "tai",
+        "nhu",
+        "hoac",
+        "nhung",
+        "neu",
+        "thi",
+        "da",
+        "se",
+        "dang",
+        "bi",
+        "nao",
+        "gi",
+        "bao",
+        "nhieu",
+    }
+)
+
+
+def is_vietnamese_text(text: str) -> bool:
+    """Return True when text contains Vietnamese diacritics or clear Vietnamese phrases."""
+    if not text:
+        return False
+    if VIETNAMESE_DIACRITICS_RE.search(text):
+        return True
+    return bool(VIETNAMESE_UNACCENTED_HINT_RE.search(text))
+
+
+def strip_vietnamese_diacritics(text: str) -> str:
+    """Fold Vietnamese characters (including đ/Đ) to plain ASCII lowercase."""
+    replaced = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", replaced)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
 
 def tokenize(text: str) -> list[str]:
-    raw_tokens = re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", text.lower())
+    raw_tokens = re.findall(r"[^\W_]+(?:'[^\W_]+)?", text.lower(), re.UNICODE)
+    vi_mode = is_vietnamese_text(text)
     result: list[str] = []
     for tok in raw_tokens:
         tok = tok.replace("'", "")
-        if not tok or tok in STOPWORDS:
+        if not tok or tok in STOPWORDS or tok in VI_STOPWORDS:
             continue
+        if vi_mode and tok in VI_UNACCENTED_STOPWORDS:
+            continue
+        is_ascii = tok.isascii()
         mapped = SYNONYM_MAP.get(tok)
         if mapped:
             result.append(mapped)
             continue
-        # Light suffix normalization for plurals
-        if len(tok) > 4 and tok.endswith("ies"):
+        # Light suffix normalization for English ASCII plurals only
+        if is_ascii and len(tok) > 4 and tok.endswith("ies"):
             base = tok[:-3] + "y"
             result.append(SYNONYM_MAP.get(base, base))
-        elif len(tok) > 4 and tok.endswith("s") and not tok.endswith("ss"):
+        elif is_ascii and len(tok) > 4 and tok.endswith("s") and not tok.endswith("ss"):
             base = tok[:-1]
             result.append(SYNONYM_MAP.get(base, base))
         else:
@@ -307,6 +476,8 @@ def deterministic_embed(text: str, dim: int = EMBEDDING_DIM) -> list[float]:
     if not tokens:
         return vec
 
+    has_non_ascii = any(not tok.isascii() for tok in tokens)
+
     # Sublinear term frequency weighting for unigrams
     tf: dict[str, int] = {}
     for tok in tokens:
@@ -323,12 +494,25 @@ def deterministic_embed(text: str, dim: int = EMBEDDING_DIM) -> list[float]:
                 ngram = padded[i : i + 4]
                 n_idx, n_sign = _hash_feature(f"c:{ngram}", dim)
                 vec[n_idx] += n_sign * 0.32
+        # Accent-folded Vietnamese bridge feature so unaccented Vietnamese queries still match accented chunks
+        if not tok.isascii():
+            folded = strip_vietnamese_diacritics(tok)
+            if folded and folded != tok:
+                f_idx, f_sign = _hash_feature(f"u:{folded}", dim)
+                vec[f_idx] += f_sign * (1.55 * (1.0 + math.log(count)))
 
-    # Bigrams capture multi-word policy phrases (e.g., "free shipping", "return window")
+    # Bigrams capture multi-word policy phrases (e.g., "free shipping", "hoàn tiền")
     for i in range(len(tokens) - 1):
         bigram = f"b:{tokens[i]}_{tokens[i + 1]}"
         idx, sign = _hash_feature(bigram, dim)
         vec[idx] += sign * 1.45
+        if has_non_ascii and (not tokens[i].isascii() or not tokens[i + 1].isascii()):
+            f_left = strip_vietnamese_diacritics(tokens[i])
+            f_right = strip_vietnamese_diacritics(tokens[i + 1])
+            f_bi = f"b:{f_left}_{f_right}"
+            if f_bi != bigram:
+                fb_idx, fb_sign = _hash_feature(f_bi, dim)
+                vec[fb_idx] += fb_sign * 1.15
 
     norm = math.sqrt(sum(v * v for v in vec))
     if norm > 0:
@@ -600,11 +784,16 @@ class LLMService:
         self, query: str, chunks: list[SearchChunkResult]
     ) -> LLMGenerationResult:
         if not chunks:
-            return LLMGenerationResult(
-                text=(
+            empty_msg = (
+                "Hiện chưa có đủ thông tin trong kho tri thức để trả lời chính xác câu hỏi này."
+                if is_vietnamese_text(query)
+                else (
                     "I could not find sufficient evidence in the indexed knowledge base "
                     "to answer this question accurately."
-                ),
+                )
+            )
+            return LLMGenerationResult(
+                text=empty_msg,
                 provider_used=self.provider,
                 fallback_chain=[self.provider],
             )
@@ -675,7 +864,9 @@ class LLMService:
     def _generate_mock_rag(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
+        query_is_vi = is_vietnamese_text(query)
         query_tokens = set(tokenize(query))
+        query_folded = {strip_vietnamese_diacritics(t) for t in query_tokens}
         scored_sentences: list[tuple[float, str, str]] = []
 
         for chunk in chunks[:3]:
@@ -695,12 +886,26 @@ class LLMService:
                         continue
                     sent_tokens = set(tokenize(sent))
                     overlap = len(query_tokens & sent_tokens)
+                    if query_is_vi and overlap == 0:
+                        sent_folded = {strip_vietnamese_diacritics(t) for t in sent_tokens}
+                        overlap = len(query_folded & sent_folded)
                     overlap_ratio = overlap / max(len(query_tokens), 1)
-                    score = (overlap_ratio * 2.0) + chunk.score
+                    lang_bonus = 0.0
+                    sent_is_vi = bool(VIETNAMESE_DIACRITICS_RE.search(sent))
+                    if query_is_vi and sent_is_vi:
+                        lang_bonus = 0.65
+                    elif not query_is_vi and not sent_is_vi:
+                        lang_bonus = 0.25
+                    score = (overlap_ratio * 2.0) + chunk.score + lang_bonus
                     scored_sentences.append((score, sent, cite_tag))
 
         if not scored_sentences:
             top = chunks[0]
+            if query_is_vi:
+                return (
+                    f"Dựa trên kho tri thức hỗ trợ: {top.excerpt} "
+                    f"[{top.filename} #{top.chunk_index}]"
+                )
             return (
                 f"Based on the knowledge base: {top.excerpt} "
                 f"[{top.filename} #{top.chunk_index}]"
@@ -718,9 +923,12 @@ class LLMService:
             if len(selected) >= 3:
                 break
 
-        return "Based on our support documentation:\n\n" + "\n".join(
-            f"- {item}" for item in selected
+        prefix = (
+            "Dựa trên tài liệu hỗ trợ của chúng tôi:\n\n"
+            if query_is_vi
+            else "Based on our support documentation:\n\n"
         )
+        return prefix + "\n".join(f"- {item}" for item in selected)
 
     def _generate_openai_compatible_rag(
         self,
@@ -751,7 +959,9 @@ class LLMService:
                                 "content": (
                                     "You are a precise customer support assistant. Answer ONLY using "
                                     "the provided sources and include inline citations like [filename #chunk_index]. "
-                                    "Never invent policies or numbers."
+                                    "Never invent policies or numbers. Always respond in the exact same language "
+                                    "as the customer's question (if the customer asks in Vietnamese, respond naturally "
+                                    "in Vietnamese; if in English, respond in English)."
                                 ),
                             },
                             {
@@ -914,7 +1124,9 @@ class LLMService:
         )
         prompt = (
             "You are a precise customer support assistant. Answer ONLY using the provided "
-            "sources and include inline citations like [filename #chunk_index]. Never invent facts.\n\n"
+            "sources and include inline citations like [filename #chunk_index]. Never invent facts. "
+            "Always respond in the exact same language as the customer's question (if the customer "
+            "asks in Vietnamese, respond naturally in Vietnamese; if in English, respond in English).\n\n"
             f"Question: {query}\n\nSources:\n{context}"
         )
         try:
@@ -1040,7 +1252,9 @@ class LLMService:
                 "content": (
                     "You are a precise customer support assistant. Answer ONLY using "
                     "the provided sources and include inline citations like [filename #chunk_index]. "
-                    "Never invent policies or numbers."
+                    "Never invent policies or numbers. Always respond in the exact same language "
+                    "as the customer's question (if the customer asks in Vietnamese, respond naturally "
+                    "in Vietnamese; if in English, respond in English)."
                 ),
             },
             {

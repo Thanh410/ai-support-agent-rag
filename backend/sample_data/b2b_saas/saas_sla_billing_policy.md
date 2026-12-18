@@ -17,3 +17,9 @@ Workspace administrators can add additional user seats at any time. Newly added 
 
 ## Security Compliance and Data Processing Addendum (DPA)
 NovaCloud maintains SOC 2 Type II certification and ISO 27001 compliance. Enterprise and Pro customers can request our signed GDPR Data Processing Addendum (DPA), penetration test executive summary, and SAML 2.0 SSO configuration guide through their account manager or support desk.
+
+## Cam kết SLA uptime và tín dụng dịch vụ B2B SaaS (Tiếng Việt)
+NovaCloud cam kết thời gian hoạt động (uptime) hàng tháng cho API và bảng điều khiển là 99.95% đối với gói Enterprise và 99.9% đối với gói Pro (không tính bảo trì định kỳ đã thông báo trước ít nhất 72 giờ). Khách hàng Enterprise được hỗ trợ sự cố khẩn cấp P1 24/7 trong vòng 15 phút; gói Pro có thời gian phản hồi P1 trong 2 giờ. Nếu uptime thực tế thấp hơn cam kết SLA, khách hàng có thể yêu cầu hoàn tín dụng dịch vụ trong vòng 15 ngày làm việc sau khi kết thúc tháng: uptime từ 99.0% đến dưới 99.95% nhận tín dụng 10% phí tháng, dưới 99.0% nhận tín dụng 25% phí tháng khấu trừ vào hóa đơn kỳ tiếp theo.
+
+## Hóa đơn doanh nghiệp, thời gian ân hạn và nâng cấp người dùng (Tiếng Việt)
+Hợp đồng Enterprise theo năm xuất hóa đơn với điều khoản thanh toán Net-30 qua chuyển khoản ACH, chuyển khoản ngân hàng hoặc thẻ tín dụng doanh nghiệp (mã hóa đơn dạng `INV-3001`). Hóa đơn quá hạn được áp dụng thời gian ân hạn 15 ngày cùng hỗ trợ từ quản lý tài khoản trước khi giới hạn hoặc tạm ngưng workspace; số dư quá hạn trên 30 ngày có thể chịu phí chậm thanh toán 1.5%/tháng. Quản trị viên có thể bổ sung thêm seat người dùng bất kỳ lúc nào và được tính phí theo tỷ lệ thời gian còn lại (pro-rated) của chu kỳ thanh toán; hợp đồng năm tự động gia hạn trừ khi gửi thông báo không gia hạn bằng văn bản trước ít nhất 30 ngày. NovaCloud đạt chứng nhận bảo mật SOC 2 Type II, ISO 27001 và cung cấp phụ lục xử lý dữ liệu GDPR DPA cùng hướng dẫn SAML 2.0 SSO theo yêu cầu.

@@ -11,3 +11,9 @@ To reset a forgotten password, click "Forgot Password" on the login page; the re
 
 ## Updating Account Email and Data Privacy
 You can change your account email address from Account > Profile after verifying both your current and new email addresses. To request a complete copy of your account data or permanent account deletion under GDPR or CCPA, submit a privacy request in Account > Privacy Center; deletion requests are completed within 14 calendar days once all open orders and return windows are closed.
+
+## Thanh toán, hóa đơn và bảo mật tài khoản (Tiếng Việt)
+NovaTech chấp nhận thanh toán qua Visa, Mastercard, American Express, Discover, Apple Pay, Google Pay, PayPal và Shop Pay; đơn hàng doanh nghiệp trên $2,500 hỗ trợ chuyển khoản ACH và điều khoản Net-30. Hệ thống không chấp nhận thanh toán khi nhận hàng (COD), séc cá nhân hoặc tiền mã hóa (cryptocurrency). Hóa đơn thuế PDF được gửi tự động qua email và tải được trong mục Tài khoản > Đơn hàng.
+
+## Đặt lại mật khẩu, khóa tài khoản và quyền riêng tư (Tiếng Việt)
+Liên kết đặt lại mật khẩu có hiệu lực trong 30 phút. Để chống tấn công dò mật khẩu, tài khoản sẽ tự động tạm khóa 15 phút sau 5 lần đăng nhập thất bại liên tiếp; chúng tôi khuyến nghị bật xác thực hai yếu tố (2FA) bằng ứng dụng TOTP. Nếu phát hiện giao dịch trừ tiền trái phép hoặc tranh chấp thanh toán, vui lòng yêu cầu kết nối ngay với nhân viên hỗ trợ để điều tra; yêu cầu xóa dữ liệu cá nhân theo GDPR/CCPA được hoàn tất trong 14 ngày.

@@ -196,18 +196,6 @@ export function HeaderBar({
           >
             <button
               type="button"
-              onClick={() => setLocale("en")}
-              aria-pressed={locale === "en"}
-              className={`rounded-md px-2 py-0.5 transition ${
-                locale === "en"
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              EN
-            </button>
-            <button
-              type="button"
               onClick={() => setLocale("vi")}
               aria-pressed={locale === "vi"}
               className={`rounded-md px-2 py-0.5 transition ${
@@ -217,6 +205,18 @@ export function HeaderBar({
               }`}
             >
               VI
+            </button>
+            <button
+              type="button"
+              onClick={() => setLocale("en")}
+              aria-pressed={locale === "en"}
+              className={`rounded-md px-2 py-0.5 transition ${
+                locale === "en"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              EN
             </button>
           </div>
         </div>

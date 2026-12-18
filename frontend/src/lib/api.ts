@@ -1,6 +1,8 @@
 import type {
   AuthSession,
   ChatResponse,
+  DocumentChunksResponse,
+  DocumentDeleteResponse,
   DocumentListResponse,
   DocumentUploadResponse,
   EvalCompareResponse,
@@ -8,13 +10,16 @@ import type {
   EvalSimulateResponse,
   HandoffActionResponse,
   HandoffListResponse,
+  HandoffWebhookResponse,
   HealthStatus,
   IndustryId,
   PromptVersionId,
   RequestLogListResponse,
   SearchResponse,
   SessionDetailResponse,
+  SessionFeedbackRecord,
   SessionSummary,
+  WebhookTargetType,
 } from "@/types/api";
 
 const API_BASE =
@@ -245,6 +250,24 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}`
     ),
 
+  submitSessionFeedback: (
+    sessionId: string,
+    rating: "up" | "down",
+    options?: { comment?: string; messageId?: string }
+  ) =>
+    requestJson<SessionFeedbackRecord>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/feedback`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rating,
+          comment: options?.comment || null,
+          message_id: options?.messageId || null,
+        }),
+      }
+    ),
+
   sendChat: (
     message: string,
     sessionId?: string | null,
@@ -378,6 +401,19 @@ export const api = {
     return requestJson<DocumentListResponse>(query);
   },
 
+  getDocumentChunks: (docId: string) =>
+    requestJson<DocumentChunksResponse>(
+      `/api/documents/${encodeURIComponent(docId)}/chunks`
+    ),
+
+  deleteDocument: (docId: string) =>
+    requestJson<DocumentDeleteResponse>(
+      `/api/documents/${encodeURIComponent(docId)}`,
+      {
+        method: "DELETE",
+      }
+    ),
+
   uploadDocument: async (
     file: File,
     industry: IndustryId = "ecommerce"
@@ -414,10 +450,11 @@ export const api = {
       }),
     }),
 
-  listHandoffs: (status?: "pending" | "resolved") => {
-    const query = status
-      ? `/api/handoffs?status=${encodeURIComponent(status)}`
-      : "/api/handoffs";
+  listHandoffs: (status?: "all" | "pending" | "resolved") => {
+    const query =
+      status && status !== "all"
+        ? `/api/handoffs?status=${encodeURIComponent(status)}`
+        : "/api/handoffs";
     return requestJson<HandoffListResponse>(query);
   },
 
@@ -436,6 +473,22 @@ export const api = {
       `/api/handoffs/${encodeURIComponent(ticketId)}/resolve`,
       {
         method: "POST",
+      }
+    ),
+
+  sendHandoffWebhook: (
+    ticketId: string,
+    options?: { targetUrl?: string; targetType?: WebhookTargetType }
+  ) =>
+    requestJson<HandoffWebhookResponse>(
+      `/api/handoffs/${encodeURIComponent(ticketId)}/webhook`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_url: options?.targetUrl?.trim() || null,
+          target_type: options?.targetType || "n8n",
+        }),
       }
     ),
 

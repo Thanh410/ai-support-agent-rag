@@ -1,13 +1,13 @@
 # RAG Evaluation Report
 
-- **Generated at:** `2026-12-18T04:40:13.373026+00:00`
+- **Generated at:** `2026-12-18T07:48:01.369383+00:00`
 - **Dataset Version:** `v1.2` (15 cases)
 - **Prompt Version:** `v2_strict_grounded`
 - **LLM / Embedding Provider:** `mock`
 - **Similarity Threshold:** `0.22`
 - **Top-K:** `3`
 - **Overall Regression Gate:** **PASS** (`PASS`)
-- **Avg Latency:** `14.82 ms` · **Avg Tokens / Req:** `337` · **Est. Cost / 1K Chats:** `$0.0911` (`$0.00` on Local Ollama)
+- **Avg Latency:** `20.25 ms` · **Avg Tokens / Req:** `337` · **Est. Cost / 1K Chats:** `$0.0911` (`$0.00` on Local Ollama)
 - **Rerun Command:** `cd backend && .\.venv\Scripts\python eval/run_rag_eval.py`
 
 ## Summary Metrics & Regression Thresholds

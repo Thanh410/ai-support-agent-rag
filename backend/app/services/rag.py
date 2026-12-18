@@ -15,6 +15,9 @@ from app.config import DEFAULT_MAX_UPLOAD_BYTES, Settings
 from app.db import Database, utc_now_iso
 from app.schemas.documents import (
     Citation,
+    DocumentChunkItem,
+    DocumentChunksResponse,
+    DocumentDeleteResponse,
     DocumentInfo,
     DocumentListResponse,
     RagQueryResponse,
@@ -26,6 +29,7 @@ from app.services.llm import (
     LLMService,
     cosine_similarity,
     deterministic_embed,
+    is_vietnamese_text,
 )
 
 logger = logging.getLogger("support_agent.rag")
@@ -42,6 +46,14 @@ class DocumentValidationError(Exception):
 
 class DocumentTooLargeError(Exception):
     """Raised when an uploaded document exceeds the configured MAX_UPLOAD_BYTES limit."""
+
+
+class DocumentNotFoundError(Exception):
+    """Raised when a referenced document does not exist."""
+
+
+class DocumentAccessDeniedError(Exception):
+    """Raised when a caller attempts to read or delete a document they are not permitted to access."""
 
 
 class _AsyncChunkReadable(Protocol):
@@ -231,32 +243,56 @@ class RAGService:
             return 0
 
         seeded = 0
-        with self.db.connection() as conn:
-            ecom_count = conn.execute(
-                "SELECT COUNT(*) FROM documents WHERE industry = 'ecommerce' AND owner_id = ?",
-                (SYSTEM_DOCUMENT_OWNER,),
-            ).fetchone()[0]
-        if ecom_count == 0:
-            for file_path in sorted(sample_dir.iterdir()):
-                if file_path.is_file() and file_path.suffix.lower() in ALLOWED_EXTENSIONS:
-                    self._ingest_sample_path(file_path, industry="ecommerce")
-                    seeded += 1
-
+        seed_groups: list[tuple[str, list[Path]]] = [
+            (
+                "ecommerce",
+                [
+                    p
+                    for p in sorted(sample_dir.iterdir())
+                    if p.is_file() and p.suffix.lower() in ALLOWED_EXTENSIONS
+                ],
+            )
+        ]
         for industry in ("healthcare", "b2b_saas"):
             ind_dir = sample_dir / industry
-            if not ind_dir.exists() or not ind_dir.is_dir():
-                continue
+            if ind_dir.exists() and ind_dir.is_dir():
+                seed_groups.append(
+                    (
+                        industry,
+                        [
+                            p
+                            for p in sorted(ind_dir.iterdir())
+                            if p.is_file() and p.suffix.lower() in ALLOWED_EXTENSIONS
+                        ],
+                    )
+                )
+
+        for industry, files in seed_groups:
             with self.db.connection() as conn:
-                ind_count = conn.execute(
-                    "SELECT COUNT(*) FROM documents WHERE industry = ? AND owner_id = ?",
+                existing_rows = conn.execute(
+                    """
+                    SELECT id, filename, content_hash
+                    FROM documents
+                    WHERE industry = ? AND owner_id = ?
+                    """,
                     (industry, SYSTEM_DOCUMENT_OWNER),
-                ).fetchone()[0]
-            if ind_count > 0:
-                continue
-            for file_path in sorted(ind_dir.iterdir()):
-                if file_path.is_file() and file_path.suffix.lower() in ALLOWED_EXTENSIONS:
-                    self._ingest_sample_path(file_path, industry=industry)
-                    seeded += 1
+                ).fetchall()
+            existing_by_name = {r["filename"]: r for r in existing_rows}
+
+            for file_path in files:
+                raw_hash = hashlib.sha256(file_path.read_bytes()).hexdigest()
+                existing = existing_by_name.get(file_path.name)
+                if existing is not None:
+                    if existing["content_hash"] == raw_hash:
+                        continue
+                    # Refresh updated system seed document while preserving all user-uploaded docs
+                    with self.db.connection() as conn:
+                        conn.execute(
+                            "DELETE FROM documents WHERE id = ? AND owner_id = ?",
+                            (existing["id"], SYSTEM_DOCUMENT_OWNER),
+                        )
+                self._ingest_sample_path(file_path, industry=industry)
+                seeded += 1
         return seeded
 
     def _ingest_sample_path(self, file_path: Path, *, industry: str) -> None:
@@ -458,6 +494,108 @@ class RAGService:
             total_chunks=sum(d.chunk_count for d in docs),
         )
 
+    def get_document_chunks(
+        self, doc_id: str, *, owner_id: str
+    ) -> DocumentChunksResponse:
+        with self.db.connection() as conn:
+            doc_row = conn.execute(
+                """
+                SELECT id, filename, content_type, file_size, chunk_count, industry, owner_id, created_at
+                FROM documents
+                WHERE id = ?
+                """,
+                (doc_id,),
+            ).fetchone()
+            if doc_row is None:
+                raise DocumentNotFoundError(f"Document '{doc_id}' not found.")
+            doc_owner = doc_row["owner_id"]
+            if doc_owner != SYSTEM_DOCUMENT_OWNER and doc_owner != owner_id:
+                raise DocumentAccessDeniedError(
+                    f"Access denied to document '{doc_id}'."
+                )
+
+            chunk_rows = conn.execute(
+                """
+                SELECT id, doc_id, chunk_index, char_start, char_end, content
+                FROM chunks
+                WHERE doc_id = ?
+                ORDER BY chunk_index ASC
+                """,
+                (doc_id,),
+            ).fetchall()
+
+        doc_info = DocumentInfo(
+            id=doc_row["id"],
+            filename=doc_row["filename"],
+            content_type=doc_row["content_type"],
+            file_size=doc_row["file_size"],
+            chunk_count=doc_row["chunk_count"],
+            industry=doc_row["industry"],
+            is_custom=doc_row["owner_id"] != SYSTEM_DOCUMENT_OWNER,
+            created_at=doc_row["created_at"],
+        )
+        chunks = [
+            DocumentChunkItem(
+                id=r["id"],
+                doc_id=r["doc_id"],
+                chunk_index=r["chunk_index"],
+                char_start=r["char_start"],
+                char_end=r["char_end"],
+                content=r["content"],
+            )
+            for r in chunk_rows
+        ]
+        return DocumentChunksResponse(
+            document=doc_info,
+            chunks=chunks,
+            total_chunks=len(chunks),
+        )
+
+    def delete_document(
+        self, doc_id: str, *, owner_id: str
+    ) -> DocumentDeleteResponse:
+        with self.db.connection() as conn:
+            doc_row = conn.execute(
+                """
+                SELECT id, filename, chunk_count, owner_id
+                FROM documents
+                WHERE id = ?
+                """,
+                (doc_id,),
+            ).fetchone()
+            if doc_row is None:
+                raise DocumentNotFoundError(f"Document '{doc_id}' not found.")
+            doc_owner = doc_row["owner_id"]
+            if doc_owner == SYSTEM_DOCUMENT_OWNER:
+                raise DocumentAccessDeniedError(
+                    "Seed system documents are read-only and cannot be deleted."
+                )
+            if doc_owner != owner_id:
+                raise DocumentAccessDeniedError(
+                    f"Access denied: you do not have permission to delete document '{doc_id}'."
+                )
+
+            chunk_cursor = conn.execute(
+                "DELETE FROM chunks WHERE doc_id = ?", (doc_id,)
+            )
+            conn.execute(
+                "DELETE FROM documents WHERE id = ? AND owner_id = ?",
+                (doc_id, owner_id),
+            )
+            deleted_chunks = (
+                chunk_cursor.rowcount
+                if chunk_cursor.rowcount >= 0
+                else int(doc_row["chunk_count"])
+            )
+
+        return DocumentDeleteResponse(
+            deleted=True,
+            doc_id=doc_row["id"],
+            filename=doc_row["filename"],
+            deleted_chunks=deleted_chunks,
+            message=f"Deleted '{doc_row['filename']}' and {deleted_chunks} chunks.",
+        )
+
     def search(
         self,
         query: str,
@@ -556,13 +694,22 @@ class RAGService:
         top_score = search_res.results[0].score if search_res.results else 0.0
 
         if search_res.insufficient_evidence:
-            return RagQueryResponse(
-                query=query,
-                answer=(
+            refusal_answer = (
+                (
+                    "Hiện chưa có đủ bằng chứng trong kho tri thức để trả lời chính xác "
+                    "câu hỏi này. Bạn vui lòng tải lên tài liệu liên quan hoặc yêu cầu "
+                    "kết nối với nhân viên hỗ trợ."
+                )
+                if is_vietnamese_text(query)
+                else (
                     "There is insufficient evidence in the indexed knowledge base to answer "
                     "that question reliably. Please upload relevant documentation or ask to be "
                     "connected with a human support specialist."
-                ),
+                )
+            )
+            return RagQueryResponse(
+                query=query,
+                answer=refusal_answer,
                 insufficient_evidence=True,
                 citations=[],
                 top_score=top_score,

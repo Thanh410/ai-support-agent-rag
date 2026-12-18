@@ -35,6 +35,14 @@ interface Translations {
   };
   chat: {
     newChatBtn: string;
+    historyBtn: string;
+    historyTitle: string;
+    historyEmpty: string;
+    historyMessagesCount: (n: number) => string;
+    historyNewSession: string;
+    csatHelpfulAria: string;
+    csatNotHelpfulAria: string;
+    csatThanks: string;
     activeRefPrefix: string;
     guidedFlowBtn: string;
     guidedFlowStep1: string;
@@ -91,8 +99,10 @@ interface Translations {
   };
   inbox: {
     title: string;
+    allFilter: (n: number) => string;
     pendingFilter: (n: number) => string;
     resolvedFilter: (n: number) => string;
+    emptyAll: string;
     emptyPending: string;
     emptyResolved: string;
     selectTicketHint: string;
@@ -113,6 +123,18 @@ interface Translations {
     customerLabel: string;
     aiLabel: string;
     agentLabel: string;
+    webhookBtn: string;
+    webhookTitle: string;
+    webhookSandboxHint: string;
+    webhookUrlPlaceholder: string;
+    webhookTargetLabel: string;
+    webhookSendBtn: string;
+    webhookSendingBtn: string;
+    webhookSandboxBadge: string;
+    webhookLiveBadge: string;
+    webhookPayloadLabel: string;
+    webhookCopyBtn: string;
+    webhookCopiedBtn: string;
   };
   evalDocs: {
     evalTitle: string;
@@ -146,6 +168,15 @@ interface Translations {
     chunksUnit: string;
     loadingDocs: string;
     noDocs: string;
+    viewChunksBtn: string;
+    deleteDocBtn: string;
+    deletingDocBtn: string;
+    chunksModalTitle: (filename: string) => string;
+    chunksLoading: string;
+    chunksEmpty: string;
+    chunksCloseBtn: string;
+    chunksCharRange: (start: number, end: number) => string;
+    deleteSuccess: (filename: string) => string;
   };
   widget: {
     previewTag: string;
@@ -177,6 +208,14 @@ const EN_TRANSLATIONS: Translations = {
   },
   chat: {
     newChatBtn: "New chat",
+    historyBtn: "History",
+    historyTitle: "Recent Conversations",
+    historyEmpty: "No previous conversations yet.",
+    historyMessagesCount: (n) => `${n} ${n === 1 ? "msg" : "msgs"}`,
+    historyNewSession: "Start new conversation",
+    csatHelpfulAria: "Mark response as helpful",
+    csatNotHelpfulAria: "Mark response as not helpful",
+    csatThanks: "Thanks for your feedback!",
     activeRefPrefix: "Ref",
     guidedFlowBtn: "Try 3-Step Flow",
     guidedFlowStep1: "Ask refund / complaint",
@@ -298,8 +337,10 @@ const EN_TRANSLATIONS: Translations = {
   },
   inbox: {
     title: "Inbox",
+    allFilter: (n) => `All (${n})`,
     pendingFilter: (n) => `Pending (${n})`,
     resolvedFilter: (n) => `Resolved (${n})`,
+    emptyAll: "No support tickets yet.",
     emptyPending: "No pending tickets.",
     emptyResolved: "No resolved tickets.",
     selectTicketHint: "Select a ticket to view the conversation and draft reply.",
@@ -320,6 +361,19 @@ const EN_TRANSLATIONS: Translations = {
     customerLabel: "Customer",
     aiLabel: "Support Copilot",
     agentLabel: "Agent",
+    webhookBtn: "Send Webhook",
+    webhookTitle: "Export Ticket Webhook (n8n / CRM / Slack)",
+    webhookSandboxHint:
+      "Leave URL blank for safe Sandbox simulation, or enter a public HTTPS webhook URL (private/localhost/metadata IPs blocked).",
+    webhookUrlPlaceholder: "https://hooks.example.com/webhook/... (optional)",
+    webhookTargetLabel: "Target",
+    webhookSendBtn: "Dispatch",
+    webhookSendingBtn: "Sending…",
+    webhookSandboxBadge: "Sandbox Simulated",
+    webhookLiveBadge: "Live HTTPS",
+    webhookPayloadLabel: "JSON Payload",
+    webhookCopyBtn: "Copy JSON",
+    webhookCopiedBtn: "Copied",
   },
   evalDocs: {
     evalTitle: "Prompt v1 vs v2 Comparison",
@@ -355,6 +409,15 @@ const EN_TRANSLATIONS: Translations = {
     chunksUnit: "chunks",
     loadingDocs: "Loading documents…",
     noDocs: "No documents indexed yet.",
+    viewChunksBtn: "View Chunks",
+    deleteDocBtn: "Delete",
+    deletingDocBtn: "Deleting…",
+    chunksModalTitle: (filename) => `Chunks · ${filename}`,
+    chunksLoading: "Loading chunks…",
+    chunksEmpty: "No chunks available for this document.",
+    chunksCloseBtn: "Close",
+    chunksCharRange: (start, end) => `chars ${start}–${end}`,
+    deleteSuccess: (filename) => `Deleted "${filename}" from your knowledge base.`,
   },
   widget: {
     previewTag: "Website Preview",
@@ -386,22 +449,30 @@ const VI_TRANSLATIONS: Translations = {
   },
   chat: {
     newChatBtn: "Phiên mới",
+    historyBtn: "Lịch sử chat",
+    historyTitle: "Phiên hội thoại gần đây",
+    historyEmpty: "Chưa có phiên hội thoại nào.",
+    historyMessagesCount: (n) => `${n} tin nhắn`,
+    historyNewSession: "Tạo phiên chat mới",
+    csatHelpfulAria: "Đánh giá câu trả lời hữu ích",
+    csatNotHelpfulAria: "Đánh giá câu trả lời chưa hữu ích",
+    csatThanks: "Cảm ơn đánh giá của bạn!",
     activeRefPrefix: "Mã",
     guidedFlowBtn: "Thử 3 bước",
     guidedFlowStep1: "Hỏi AI khiếu nại / hoàn tiền",
-    guidedFlowStep2: "Mở Inbox bấm Approve & Send",
+    guidedFlowStep2: "Mở Hộp thư bấm Duyệt & Gửi",
     guidedFlowStep3: "Bật X-Ray xem trace",
     guidedFlowDismiss: "Ẩn hướng dẫn",
     guidedFlowPromptByIndustry: {
       ecommerce:
-        "My order ORD-1001 arrived damaged and I need a refund; please connect me to a human agent.",
+        "Đơn hàng ORD-1001 của tôi bị hư hỏng khi nhận và tôi cần hoàn tiền; vui lòng kết nối tôi với nhân viên hỗ trợ.",
       healthcare:
-        "I have a billing dispute on appointment APT-2001 co-pay and need a refund; please connect me to a human representative.",
+        "Tôi có khiếu nại về khoản phí đồng chi trả của lịch khám APT-2001 và cần hoàn tiền; vui lòng kết nối tôi với nhân viên hỗ trợ.",
       b2b_saas:
-        "We have a billing dispute on invoice INV-3001 and need a refund review with a human billing manager.",
+        "Chúng tôi có khiếu nại thanh toán cho hóa đơn INV-3001 và cần trao đổi với nhân viên phụ trách thanh toán.",
     },
     emptyTitle: "Chúng tôi có thể hỗ trợ gì hôm nay?",
-    emptySubtitle: "Đặt câu hỏi hoặc chọn nhanh một gợi ý bên dưới.",
+    emptySubtitle: "Đặt câu hỏi bằng Tiếng Việt hoặc chọn nhanh một gợi ý bên dưới.",
     humanAgentLabel: "Chuyên viên Hỗ trợ",
     humanAgentApprovedBadge: "Đã duyệt",
     inspectingBadge: "Đang soi",
@@ -413,61 +484,70 @@ const VI_TRANSLATIONS: Translations = {
     handoffSummary: "Tóm tắt",
     agentThinking: "Đang xử lý…",
     inputPlaceholderByIndustry: {
-      ecommerce: "Hỏi chính sách, tra đơn ORD-1001, hoặc gặp nhân viên…",
-      healthcare: "Tra lịch APT-2001, hỏi bảo hiểm y tế hoặc khám từ xa…",
-      b2b_saas: "Tra hóa đơn INV-3001, hỏi SLA credits hoặc nâng cấp seat…",
+      ecommerce: "Hỏi chính sách đổi trả, tra đơn ORD-1001, hoặc gặp nhân viên…",
+      healthcare: "Tra lịch khám APT-2001, hỏi bảo hiểm y tế hoặc đổi lịch…",
+      b2b_saas: "Tra hóa đơn INV-3001, hỏi cam kết SLA hoặc nâng cấp seat…",
     },
     sendBtn: "Gửi",
     sampleChipsByIndustry: {
       ecommerce: [
         {
           id: "ec-order",
-          label: "Tra đơn ORD-1001",
-          prompt: "Check status of order ORD-1001 and remind me of the return window.",
+          label: "Chính sách hoàn tiền & kiểm tra đơn #ORD-1001",
+          prompt:
+            "Kiểm tra trạng thái đơn hàng ORD-1001 và cho biết chính sách đổi trả hoàn tiền trong 30 ngày.",
         },
         {
           id: "ec-policy",
-          label: "Chính sách đổi trả 30 ngày",
-          prompt: "What is the 30-day return and refund policy?",
+          label: "Phí vận chuyển & thời gian giao hàng",
+          prompt:
+            "Phí vận chuyển tiêu chuẩn là bao nhiêu và khi nào được miễn phí giao hàng?",
         },
         {
           id: "ec-handoff",
-          label: "Hàng hư hỏng · Gặp CSKH",
-          prompt: "My package arrived damaged, please connect me to a human agent.",
+          label: "Hàng hư hỏng · Gặp nhân viên CSKH",
+          prompt:
+            "Đơn hàng của tôi bị hư hỏng khi nhận, vui lòng kết nối tôi với nhân viên hỗ trợ.",
         },
       ],
       healthcare: [
         {
           id: "hc-apt",
-          label: "Tra lịch khám APT-2001",
-          prompt: "Check appointment APT-2001 and what I need to bring.",
+          label: "Đổi lịch khám #APT-2001",
+          prompt:
+            "Kiểm tra lịch khám APT-2001 và cho biết chính sách đổi lịch hoặc hủy lịch khám.",
         },
         {
           id: "hc-insurance",
-          label: "Bảo hiểm & đồng chi trả",
-          prompt: "Which health insurance plans does NovaCare Clinic accept and what is the co-pay?",
+          label: "Bảo hiểm y tế & phí đồng chi trả",
+          prompt:
+            "Phòng khám NovaCare chấp nhận những gói bảo hiểm y tế nào và phí đồng chi trả bao nhiêu?",
         },
         {
           id: "hc-handoff",
-          label: "Khiếu nại phí co-pay",
-          prompt: "I have a billing dispute on my clinic co-pay, please transfer me to a human representative.",
+          label: "Khiếu nại phí khám · Gặp CSKH",
+          prompt:
+            "Tôi có khiếu nại về khoản phí đồng chi trả khám bệnh, vui lòng chuyển tôi gặp nhân viên hỗ trợ.",
         },
       ],
       b2b_saas: [
         {
           id: "saas-inv",
-          label: "Tra hóa đơn INV-3001",
-          prompt: "Check invoice INV-3001 and explain the overdue grace period.",
+          label: "Tra cứu hóa đơn #INV-3001",
+          prompt:
+            "Tra cứu hóa đơn INV-3001 và giải thích thời gian ân hạn thanh toán quá hạn.",
         },
         {
           id: "saas-sla",
-          label: "Cam kết SLA 99.95%",
-          prompt: "What is the Enterprise uptime SLA guarantee and service credit tier?",
+          label: "Cam kết SLA 99.95% & tín dụng dịch vụ",
+          prompt:
+            "Cam kết SLA uptime gói Enterprise là bao nhiêu và mức hoàn tín dụng dịch vụ như thế nào?",
         },
         {
           id: "saas-handoff",
-          label: "Chuyển bộ phận thanh toán",
-          prompt: "We have a billing dispute on INV-3001 and need to talk to a human billing manager.",
+          label: "Khiếu nại hóa đơn · Gặp bộ phận thanh toán",
+          prompt:
+            "Chúng tôi có khiếu nại về hóa đơn INV-3001 và cần trao đổi trực tiếp với nhân viên thanh toán.",
         },
       ],
     },
@@ -507,38 +587,53 @@ const VI_TRANSLATIONS: Translations = {
   },
   inbox: {
     title: "Hộp thư",
-    pendingFilter: (n) => `Chờ xử lý (${n})`,
-    resolvedFilter: (n) => `Đã xong (${n})`,
-    emptyPending: "Không có ticket chờ xử lý.",
+    allFilter: (n) => `Tất cả (${n})`,
+    pendingFilter: (n) => `Chờ duyệt (${n})`,
+    resolvedFilter: (n) => `Đã xử lý (${n})`,
+    emptyAll: "Chưa có ticket hỗ trợ nào.",
+    emptyPending: "Không có ticket chờ duyệt.",
     emptyResolved: "Chưa có ticket đã xử lý.",
     selectTicketHint: "Chọn một ticket để xem hội thoại và bản nháp AI.",
     conversationTitle: "Hội thoại",
     summaryFallbackTitle: "Tóm tắt ngữ cảnh",
-    draftLabel: "AI Draft Reply",
+    draftLabel: "Bản nháp AI đề xuất",
     approvedReplyLabel: "Phản hồi đã gửi",
     draftPlaceholder: "Chỉnh sửa nội dung trước khi gửi…",
     citedSourcesTag: (n) => `${n} nguồn`,
-    approveSendBtn: "Approve & Send",
+    approveSendBtn: "Duyệt & Gửi",
     approvingBtn: "Đang gửi…",
-    resolveBtn: "Resolve",
+    resolveBtn: "Đánh dấu đã xử lý",
     resolvingBtn: "Đang xử lý…",
     approvedBanner: "Đã gửi phản hồi vào phiên chat khách hàng.",
     resolvedBanner: "Đã đóng ticket.",
-    statusPending: "Chờ xử lý",
+    statusPending: "Chờ duyệt",
     statusResolved: "Đã xử lý",
     customerLabel: "Khách hàng",
     aiLabel: "Support Copilot",
     agentLabel: "Nhân viên",
+    webhookBtn: "Gửi Webhook",
+    webhookTitle: "Xuất Webhook Ticket (n8n / CRM / Slack)",
+    webhookSandboxHint:
+      "Để trống URL để chạy mô phỏng Sandbox an toàn, hoặc nhập URL HTTPS công khai (tự động chặn IP nội bộ/localhost/metadata).",
+    webhookUrlPlaceholder: "https://hooks.example.com/webhook/... (tùy chọn)",
+    webhookTargetLabel: "Đích nhận",
+    webhookSendBtn: "Gửi Webhook",
+    webhookSendingBtn: "Đang gửi…",
+    webhookSandboxBadge: "Mô phỏng Sandbox",
+    webhookLiveBadge: "HTTPS Thực tế",
+    webhookPayloadLabel: "Payload JSON",
+    webhookCopyBtn: "Sao chép JSON",
+    webhookCopiedBtn: "Đã chép",
   },
   evalDocs: {
     evalTitle: "So sánh Prompt v1 vs v2",
     evalSubtitle: "Đo trên bộ 15 tình huống đánh giá",
-    simulateBadBtn: "Simulate Bad Prompt",
+    simulateBadBtn: "Mô phỏng Prompt lỗi",
     simulatingBtn: "Đang mô phỏng…",
     colPrompt: "Prompt",
-    colLatency: "Latency",
-    colCost: "Cost / 1K",
-    colGate: "Gate Status",
+    colLatency: "Độ trễ",
+    colCost: "Chi phí / 1K",
+    colGate: "Trạng thái Gate",
     promptV1: "v1 Baseline",
     promptV2: "v2 Strict Grounded",
     promptBroken: "v2 Broken (Mô phỏng)",
@@ -554,16 +649,25 @@ const VI_TRANSLATIONS: Translations = {
     dropzoneHint: (industryLabel) =>
       `Tối đa 2 MB · Nạp vào ngành ${industryLabel} (cô lập theo phiên của bạn)`,
     uploadSuccessChunks: (filename, chunks) =>
-      `Đã nạp "${filename}" (${chunks} chunks) — quay sang tab Chat để hỏi thử ngay.`,
+      `Đã nạp "${filename}" (${chunks} đoạn trích) — quay sang tab Chat để hỏi thử ngay.`,
     uploadSuccessCta: "Hỏi ngay ở Chat",
     uploadErrorType: "Chỉ hỗ trợ định dạng .txt, .md và .pdf.",
     uploadErrorSize: "Tệp vượt quá giới hạn tối đa 2 MB.",
     customDocBadge: "Đã tải lên",
     scopeIndustry: (label) => label,
     scopeAll: "Tất cả",
-    chunksUnit: "chunks",
+    chunksUnit: "đoạn",
     loadingDocs: "Đang tải tài liệu…",
     noDocs: "Chưa có tài liệu nào.",
+    viewChunksBtn: "Xem đoạn trích",
+    deleteDocBtn: "Xóa",
+    deletingDocBtn: "Đang xóa…",
+    chunksModalTitle: (filename) => `Đoạn trích · ${filename}`,
+    chunksLoading: "Đang tải các đoạn trích…",
+    chunksEmpty: "Tài liệu này chưa có đoạn trích nào.",
+    chunksCloseBtn: "Đóng",
+    chunksCharRange: (start, end) => `ký tự ${start}–${end}`,
+    deleteSuccess: (filename) => `Đã xóa tài liệu "${filename}" khỏi kho tri thức của bạn.`,
   },
   widget: {
     previewTag: "Xem trước nhúng",
@@ -592,11 +696,11 @@ interface LocaleContextValue {
 const LocaleContext = createContext<LocaleContextValue | null>(null);
 
 const localeListeners = new Set<() => void>();
-let memoryLocale: Locale = "en";
+let memoryLocale: Locale = "vi";
 
 function readClientLocale(): Locale {
   if (typeof window === "undefined") {
-    return "en";
+    return "vi";
   }
   try {
     const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
@@ -630,7 +734,7 @@ function subscribeLocale(listener: () => void): () => void {
 }
 
 function getServerLocale(): Locale {
-  return "en";
+  return "vi";
 }
 
 export function LocaleProvider({ children }: { children: ReactNode }) {

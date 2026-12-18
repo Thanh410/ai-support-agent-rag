@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -41,6 +41,22 @@ class HandoffApproveRequest(BaseModel):
         if not cleaned:
             raise ValueError("reply_text must not be empty or whitespace only.")
         return cleaned
+
+
+class HandoffWebhookRequest(BaseModel):
+    target_url: str | None = Field(default=None, max_length=1000)
+    target_type: Literal["n8n", "crm", "slack", "custom"] = "n8n"
+
+
+class HandoffWebhookResponse(BaseModel):
+    ticket_id: str
+    mode: Literal["sandbox", "live"]
+    delivered: bool
+    status_code: int | None = None
+    target_url: str | None = None
+    message: str
+    payload: dict[str, Any]
+    sent_at: str
 
 
 class XRayTrace(BaseModel):

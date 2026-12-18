@@ -33,8 +33,12 @@ from app.schemas.chat import (
     ChatResponse,
     HandoffApproveRequest,
     HandoffListResponse,
+    HandoffWebhookRequest,
+    HandoffWebhookResponse,
 )
 from app.schemas.documents import (
+    DocumentChunksResponse,
+    DocumentDeleteResponse,
     DocumentListResponse,
     DocumentUploadResponse,
     RagQueryRequest,
@@ -53,6 +57,8 @@ from app.schemas.sessions import (
     HandoffActionResponse,
     SessionCreateRequest,
     SessionDetailResponse,
+    SessionFeedbackRecord,
+    SessionFeedbackRequest,
     SessionListResponse,
     SessionSummary,
 )
@@ -61,6 +67,8 @@ from app.services.auth import AuthPrincipal, AuthService, AuthTokenError
 from app.services.eval_service import build_compare_response, run_simulation
 from app.services.llm import LLMProviderError, LLMService
 from app.services.rag import (
+    DocumentAccessDeniedError,
+    DocumentNotFoundError,
     DocumentTooLargeError,
     DocumentValidationError,
     RAGService,
@@ -74,6 +82,12 @@ from app.services.sessions import (
     SessionService,
 )
 from app.services.tools import OrderLookupHook, ToolExecutor
+from app.services.webhook import (
+    DNSResolver,
+    WebhookDeliveryError,
+    WebhookValidationError,
+    dispatch_handoff_webhook,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -119,6 +133,8 @@ class ServiceContainer:
     sessions: SessionService
     tools: ToolExecutor
     agent: SupportAgentService
+    webhook_http_transport: httpx.BaseTransport | None = None
+    webhook_dns_resolver: DNSResolver | None = None
 
 
 def build_services(
@@ -127,6 +143,8 @@ def build_services(
     auto_seed: bool = True,
     order_lookup_override: OrderLookupHook | None = None,
     llm_http_transport: httpx.BaseTransport | None = None,
+    webhook_http_transport: httpx.BaseTransport | None = None,
+    webhook_dns_resolver: DNSResolver | None = None,
 ) -> ServiceContainer:
     cfg = settings or get_settings()
     cfg.validate_security_settings()
@@ -166,6 +184,8 @@ def build_services(
         sessions=sessions,
         tools=tools,
         agent=agent,
+        webhook_http_transport=webhook_http_transport,
+        webhook_dns_resolver=webhook_dns_resolver,
     )
 
 
@@ -175,6 +195,8 @@ def create_app(
     auto_seed: bool = True,
     order_lookup_override: OrderLookupHook | None = None,
     llm_http_transport: httpx.BaseTransport | None = None,
+    webhook_http_transport: httpx.BaseTransport | None = None,
+    webhook_dns_resolver: DNSResolver | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     container = build_services(
@@ -182,6 +204,8 @@ def create_app(
         auto_seed=auto_seed,
         order_lookup_override=order_lookup_override,
         llm_http_transport=llm_http_transport,
+        webhook_http_transport=webhook_http_transport,
+        webhook_dns_resolver=webhook_dns_resolver,
     )
 
     @asynccontextmanager
@@ -358,6 +382,34 @@ def create_app(
             industry=industry, owner_id=principal.principal_id
         )
 
+    @api_router.get("/documents/{doc_id}/chunks", response_model=DocumentChunksResponse)
+    def get_document_chunks(
+        doc_id: str,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> DocumentChunksResponse:
+        try:
+            return app.state.container.rag.get_document_chunks(
+                doc_id, owner_id=principal.principal_id
+            )
+        except DocumentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except DocumentAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @api_router.delete("/documents/{doc_id}", response_model=DocumentDeleteResponse)
+    def delete_document(
+        doc_id: str,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> DocumentDeleteResponse:
+        try:
+            return app.state.container.rag.delete_document(
+                doc_id, owner_id=principal.principal_id
+            )
+        except DocumentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except DocumentAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     @api_router.post("/documents/search", response_model=SearchResponse)
     @api_router.post("/rag/search", response_model=SearchResponse)
     def search_documents(
@@ -459,6 +511,25 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
         return detail
 
+    @api_router.post("/sessions/{session_id}/feedback", response_model=SessionFeedbackRecord)
+    def submit_session_feedback(
+        session_id: str,
+        payload: SessionFeedbackRequest,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> SessionFeedbackRecord:
+        try:
+            return app.state.container.sessions.submit_feedback(
+                session_id=session_id,
+                owner_id=principal.principal_id,
+                rating=payload.rating,
+                comment=payload.comment,
+                message_id=payload.message_id,
+            )
+        except SessionNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SessionAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     @api_router.get("/sessions/{session_id}/logs", response_model=RequestLogListResponse)
     def get_session_logs(
         session_id: str,
@@ -535,6 +606,38 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @api_router.post(
+        "/handoffs/{ticket_id}/webhook", response_model=HandoffWebhookResponse
+    )
+    def trigger_handoff_webhook(
+        ticket_id: str,
+        payload: HandoffWebhookRequest | None = None,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> HandoffWebhookResponse:
+        try:
+            ticket = app.state.container.sessions.get_handoff_ticket_for_owner(
+                ticket_id=ticket_id,
+                owner_id=principal.principal_id,
+            )
+        except HandoffNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SessionAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        req = payload or HandoffWebhookRequest()
+        try:
+            return dispatch_handoff_webhook(
+                ticket,
+                target_url=req.target_url,
+                target_type=req.target_type,
+                http_transport=app.state.container.webhook_http_transport,
+                dns_resolver=app.state.container.webhook_dns_resolver,
+            )
+        except WebhookValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except WebhookDeliveryError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     # --- RAG Evaluation, Prompt Versioning & Cost Observatory Endpoints ---
 

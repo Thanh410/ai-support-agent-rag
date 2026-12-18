@@ -13,6 +13,7 @@ import {
   Cpu,
   FileText,
   Headphones,
+  History,
   Loader2,
   Lock,
   MessageSquarePlus,
@@ -20,6 +21,8 @@ import {
   Radar,
   Send,
   ShieldCheck,
+  ThumbsDown,
+  ThumbsUp,
   User,
   Wrench,
   X,
@@ -31,6 +34,8 @@ import type {
   HandoffTicket,
   IndustryId,
   MessageRecord,
+  SessionFeedbackRecord,
+  SessionSummary,
   ToolCallRecord,
 } from "@/types/api";
 
@@ -204,6 +209,23 @@ export function SupportChatTab({
     null
   );
 
+  // Recent Conversations dropdown state
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [recentSessions, setRecentSessions] = useState<SessionSummary[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  // Per-message CSAT ratings & transient thank-you indicator
+  const [messageRatings, setMessageRatings] = useState<
+    Record<string, "up" | "down">
+  >({});
+  const [submittingRatingId, setSubmittingRatingId] = useState<string | null>(
+    null
+  );
+  const [thankedMessageIds, setThankedMessageIds] = useState<
+    Record<string, boolean>
+  >({});
+
   const [selectedAssistantId, setSelectedAssistantId] = useState<string | null>(
     null
   );
@@ -225,23 +247,76 @@ export function SupportChatTab({
   const xrayCitationRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const tempIdCounterRef = useRef(0);
 
-  const loadSessionDetail = useCallback(async (sid: string) => {
-    try {
-      const detail = await api.getSessionDetail(sid);
-      setMessages(detail.messages);
-      setActiveOrderId(detail.session.active_order_id);
-      setPrincipalId(api.getCurrentPrincipalId());
+  const mapFeedbackList = useCallback(
+    (items?: SessionFeedbackRecord[]): Record<string, "up" | "down"> => {
+      const next: Record<string, "up" | "down"> = {};
+      if (!items) return next;
+      for (const fb of items) {
+        if (fb.message_id) {
+          next[fb.message_id] = fb.rating;
+        }
+      }
+      return next;
+    },
+    []
+  );
 
-      const latestAssistant = [...detail.messages]
-        .reverse()
-        .find((m) => m.role === "assistant");
-      setSelectedAssistantId(latestAssistant?.id ?? null);
-      setHighlightedCitationKey(null);
-      setExpandedChatCitationKey(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load session");
+  const loadSessionDetail = useCallback(
+    async (sid: string) => {
+      try {
+        const detail = await api.getSessionDetail(sid);
+        setMessages(detail.messages);
+        setActiveOrderId(detail.session.active_order_id);
+        setPrincipalId(api.getCurrentPrincipalId());
+        setMessageRatings(mapFeedbackList(detail.feedback));
+
+        const latestAssistant = [...detail.messages]
+          .reverse()
+          .find((m) => m.role === "assistant");
+        setSelectedAssistantId(latestAssistant?.id ?? null);
+        setHighlightedCitationKey(null);
+        setExpandedChatCitationKey(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load session");
+      }
+    },
+    [mapFeedbackList]
+  );
+
+  const fetchRecentSessions = useCallback(async () => {
+    setLoadingHistory(true);
+    try {
+      const res = await api.listSessions();
+      setRecentSessions(res.sessions);
+    } catch {
+      // Keep existing list on transient error.
+    } finally {
+      setLoadingHistory(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        historyPopoverRef.current &&
+        !historyPopoverRef.current.contains(event.target as Node)
+      ) {
+        setHistoryOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHistoryOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [historyOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -263,6 +338,7 @@ export function SupportChatTab({
           setPrincipalId(api.getCurrentPrincipalId());
           setMessages(detail.messages);
           setActiveOrderId(detail.session.active_order_id);
+          setMessageRatings(mapFeedbackList(detail.feedback));
           const latestAssistant = [...detail.messages]
             .reverse()
             .find((m) => m.role === "assistant");
@@ -272,6 +348,7 @@ export function SupportChatTab({
         const res = await api.listSessions();
         if (cancelled) return;
         setPrincipalId(api.getCurrentPrincipalId());
+        setRecentSessions(res.sessions);
         const target = res.sessions[0]?.session_id || null;
         if (target) {
           onSessionChange(target);
@@ -279,6 +356,7 @@ export function SupportChatTab({
           if (cancelled) return;
           setMessages(detail.messages);
           setActiveOrderId(detail.session.active_order_id);
+          setMessageRatings(mapFeedbackList(detail.feedback));
           const latestAssistant = [...detail.messages]
             .reverse()
             .find((m) => m.role === "assistant");
@@ -286,6 +364,7 @@ export function SupportChatTab({
         } else {
           setMessages([]);
           setActiveOrderId(null);
+          setMessageRatings({});
           setSelectedAssistantId(null);
         }
       } catch (err) {
@@ -301,7 +380,7 @@ export function SupportChatTab({
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, syncVersion, onSessionChange]);
+  }, [activeSessionId, syncVersion, onSessionChange, mapFeedbackList]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -320,18 +399,66 @@ export function SupportChatTab({
   const handleNewChat = async () => {
     if (sending) return;
     setError(null);
+    setHistoryOpen(false);
     try {
       const created = await api.createSession();
       onSessionChange(created.session_id);
       setMessages([]);
       setActiveOrderId(null);
+      setMessageRatings({});
+      setThankedMessageIds({});
       setSelectedAssistantId(null);
       setHighlightedCitationKey(null);
       setExpandedChatCitationKey(null);
       setGuidedFlowOverride(null);
+      void fetchRecentSessions();
       onDataChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create session");
+    }
+  };
+
+  const handleToggleHistory = () => {
+    const next = !historyOpen;
+    setHistoryOpen(next);
+    if (next) {
+      void fetchRecentSessions();
+    }
+  };
+
+  const handleSelectHistorySession = (sid: string) => {
+    setHistoryOpen(false);
+    setThankedMessageIds({});
+    setError(null);
+    if (sid === activeSessionId) {
+      void loadSessionDetail(sid);
+      return;
+    }
+    onSessionChange(sid);
+  };
+
+  const handleRateMessage = async (
+    msg: MessageRecord,
+    rating: "up" | "down"
+  ) => {
+    const sid =
+      msg.session_id && msg.session_id !== "pending"
+        ? msg.session_id
+        : activeSessionId;
+    if (!sid || submittingRatingId === msg.id || msg.id.startsWith("temp-")) {
+      return;
+    }
+    setSubmittingRatingId(msg.id);
+    try {
+      await api.submitSessionFeedback(sid, rating, { messageId: msg.id });
+      setMessageRatings((prev) => ({ ...prev, [msg.id]: rating }));
+      setThankedMessageIds((prev) => ({ ...prev, [msg.id]: true }));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to submit feedback"
+      );
+    } finally {
+      setSubmittingRatingId(null);
     }
   };
 
@@ -525,6 +652,110 @@ export function SupportChatTab({
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Compact Recent Conversations Popover */}
+            <div ref={historyPopoverRef} className="relative">
+              <button
+                type="button"
+                onClick={handleToggleHistory}
+                aria-expanded={historyOpen}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  historyOpen
+                    ? "border-blue-200 bg-blue-50 text-blue-700"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>{t.chat.historyBtn}</span>
+              </button>
+
+              {historyOpen && (
+                <div
+                  role="dialog"
+                  aria-label={t.chat.historyTitle}
+                  className="absolute right-0 top-full z-30 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_12px_32px_rgba(15,23,42,0.12)]"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+                    <span className="text-[11px] font-semibold text-slate-800">
+                      {t.chat.historyTitle}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen(false)}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="thin-scrollbar max-h-64 divide-y divide-slate-100 overflow-y-auto">
+                    {loadingHistory && recentSessions.length === 0 ? (
+                      <div className="flex items-center justify-center py-6 text-slate-400">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      </div>
+                    ) : recentSessions.length === 0 ? (
+                      <div className="px-3 py-6 text-center text-xs text-slate-500">
+                        {t.chat.historyEmpty}
+                      </div>
+                    ) : (
+                      recentSessions.map((sess) => {
+                        const isCurrent = sess.session_id === activeSessionId;
+                        return (
+                          <button
+                            key={sess.session_id}
+                            type="button"
+                            onClick={() =>
+                              handleSelectHistorySession(sess.session_id)
+                            }
+                            className={`flex w-full items-start justify-between gap-2 px-3 py-2.5 text-left transition ${
+                              isCurrent ? "bg-blue-50/70" : "hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-medium text-slate-900">
+                                {sess.title}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                                <span>
+                                  {t.chat.historyMessagesCount(
+                                    sess.message_count
+                                  )}
+                                </span>
+                                {sess.active_order_id && (
+                                  <span className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[9px] text-slate-700">
+                                    {sess.active_order_id}
+                                  </span>
+                                )}
+                                {sess.latest_feedback && (
+                                  <span className="text-[10px]">
+                                    {sess.latest_feedback === "up" ? "👍" : "👎"}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {isCurrent && (
+                              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600" />
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="border-t border-slate-100 bg-slate-50/70 p-2">
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void handleNewChat()}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-blue-300 hover:text-blue-700 disabled:opacity-50"
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5" />
+                      <span>{t.chat.historyNewSession}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => setGuidedFlowOverride(!showGuidedFlow)}
@@ -888,6 +1119,51 @@ export function SupportChatTab({
                             />
                           </div>
                         )}
+
+                        {/* Compact CSAT Feedback Bar */}
+                        {streamingMessageId !== msg.id &&
+                          !msg.id.startsWith("temp-") && (
+                            <div
+                              className="mt-2.5 flex items-center gap-1.5 border-t border-slate-100/90 pt-2"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                aria-label={t.chat.csatHelpfulAria}
+                                aria-pressed={messageRatings[msg.id] === "up"}
+                                disabled={submittingRatingId === msg.id}
+                                onClick={() => void handleRateMessage(msg, "up")}
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-50 ${
+                                  messageRatings[msg.id] === "up"
+                                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                    : "border-transparent text-slate-400 hover:border-slate-200 hover:bg-white hover:text-slate-700"
+                                }`}
+                              >
+                                <ThumbsUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={t.chat.csatNotHelpfulAria}
+                                aria-pressed={messageRatings[msg.id] === "down"}
+                                disabled={submittingRatingId === msg.id}
+                                onClick={() =>
+                                  void handleRateMessage(msg, "down")
+                                }
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition disabled:opacity-50 ${
+                                  messageRatings[msg.id] === "down"
+                                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                                    : "border-transparent text-slate-400 hover:border-slate-200 hover:bg-white hover:text-slate-700"
+                                }`}
+                              >
+                                <ThumbsDown className="h-3 w-3" />
+                              </button>
+                              {thankedMessageIds[msg.id] && (
+                                <span className="ml-1 text-[11px] text-emerald-700">
+                                  {t.chat.csatThanks}
+                                </span>
+                              )}
+                            </div>
+                          )}
                       </div>
                     )}
                   </div>

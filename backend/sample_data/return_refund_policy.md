@@ -17,3 +17,12 @@ After our returns center receives and inspects your returned package (typically 
 
 ## Exchanges and Order Cancellations
 Direct exchanges for a different color or model are shipped once the return tracking scans with the carrier. Orders in `processing` status may be cancelled free of charge for a full refund. Once an order has shipped, it must follow the standard return process after delivery.
+
+## Chính sách đổi trả và hoàn tiền (Tiếng Việt)
+Khách hàng có thể đổi trả sản phẩm phần cứng và phụ kiện đủ điều kiện trong vòng 30 ngày kể từ ngày giao hàng thành công. Sản phẩm hoàn trả phải còn nguyên trạng, đầy đủ phụ kiện, cáp sạc, sách hướng dẫn và hộp gốc cùng mã đơn hàng hợp lệ (ví dụ `ORD-1001`).
+
+## Sản phẩm không hỗ trợ đổi trả và chi phí hoàn trả (Tiếng Việt)
+Các sản phẩm không áp dụng đổi trả trừ khi bị lỗi từ nhà sản xuất gồm: bản quyền phần mềm đã mở, thẻ quà tặng điện tử, mã kích hoạt kỹ thuật số, sản phẩm khắc tên theo yêu cầu và hàng xả kho ghi chú không đổi trả. Nếu sản phẩm bị lỗi, hư hỏng khi vận chuyển hoặc giao nhầm, NovaTech miễn phí hoàn toàn nhãn vận chuyển trả hàng; trường hợp đổi ý cá nhân chịu phí nhãn trả hàng $9.95 và phí kiểm kê 15% nếu thiếu phụ kiện hoặc hộp gốc.
+
+## Thời gian hoàn tiền và hủy đơn hàng (Tiếng Việt)
+Sau khi trung tâm đổi trả nhận và kiểm tra kiện hàng (thường mất 2 ngày làm việc), tiền hoàn được chuyển về phương thức thanh toán ban đầu: thẻ tín dụng hoặc thẻ ghi nợ nhận hoàn tiền sau 3 đến 5 ngày làm việc, còn PayPal xử lý trong 24 đến 48 giờ. Đơn hàng ở trạng thái `processing` được hủy miễn phí và hoàn tiền 100%; đơn đã giao cho đơn vị vận chuyển sẽ thực hiện theo quy trình đổi trả tiêu chuẩn sau khi nhận hàng.

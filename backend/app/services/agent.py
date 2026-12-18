@@ -19,7 +19,7 @@ from app.schemas.tools import (
     SearchKnowledgeBaseArgs,
     ToolCallRecord,
 )
-from app.services.llm import LLMProviderError, LLMService
+from app.services.llm import LLMProviderError, LLMService, is_vietnamese_text
 from app.services.rag import RAGService
 from app.services.sessions import SessionService
 from app.services.tools import ToolExecutor
@@ -31,12 +31,13 @@ ORDER_ID_PATTERN = re.compile(r"\b(?:ORD|APT|INV)-[A-Z0-9]+\b", re.IGNORECASE)
 EXPLICIT_HUMAN_PATTERNS = [
     r"\b(human|real person|live agent|support agent|representative|supervisor|manager)\b",
     r"\b(speak|talk|connect|transfer|escalate)\b.{0,25}\b(human|agent|person|specialist|someone|manager|nurse|billing)\b",
-    r"\bnhân viên\b|\bngười thật\b|\bgặp tư vấn\b",
+    r"\b(nhân viên|người thật|gặp tư vấn|hỗ trợ viên|chuyên viên|gặp cskh|tổng đài|chuyển nhân viên|kết nối nhân viên|nhan vien|nguoi that)\b",
 ]
 
 SENSITIVE_ESCALATION_PATTERNS = [
     r"\b(fraud|fraudulent|stolen card|unauthorized charge|chargeback|scam|lawsuit|legal action|attorney|lawyer|sue)\b",
     r"\b(billing dispute|dispute this charge|report to bank|formal complaint|unacceptable service)\b",
+    r"\b(khiếu nại|lừa đảo|gian lận|giao dịch trái phép|tranh chấp thanh toán|bị trừ tiền oan|khieu nai|lua dao)\b",
 ]
 
 ORDER_FOLLOWUP_PATTERNS = [
@@ -45,10 +46,12 @@ ORDER_FOLLOWUP_PATTERNS = [
     r"\b(when will it arrive|where is it|tracking number|tracking|carrier|eta|delivery date|estimated delivery)\b",
     r"\b(what items|what did i order|what is in it|how much was it|total amount|order status|status of it)\b",
     r"\b(is it delayed|why is it delayed|can i cancel it|change the address|change shipping address|due date|copay|doctor|telehealth|seats)\b",
+    r"\b(đơn hàng đó|đơn hàng này|đơn này|lịch khám này|hóa đơn này|khi nào giao|khi nào tới|mã vận đơn|hủy đơn|đổi địa chỉ)\b",
 ]
 
 POLICY_HINT_PATTERNS = [
-    r"\b(return|refund|warranty|care\+|shipping|express|overnight|international|customs|fee|restocking|payment|invoice|password|2fa|privacy|gdpr|ccpa|policy|cancel|exchange|lost package|address|insurance|copay|co-pay|telehealth|reschedule|no-show|hipaa|lab|sla|uptime|credit|prorat|soc 2|net-30|renewal|seat|grace period)\b"
+    r"\b(return|refund|warranty|care\+|shipping|express|overnight|international|customs|fee|restocking|payment|invoice|password|2fa|privacy|gdpr|ccpa|policy|cancel|exchange|lost package|address|insurance|copay|co-pay|telehealth|reschedule|no-show|hipaa|lab|sla|uptime|credit|prorat|soc 2|net-30|renewal|seat|grace period)\b",
+    r"\b(đổi trả|hoàn tiền|bảo hành|vận chuyển|giao hàng|phí|thanh toán|mật khẩu|bảo mật|chính sách|hủy lịch|đổi lịch|hẹn khám|bảo hiểm|đồng chi trả|khám từ xa|xét nghiệm|hồ sơ|tín dụng|ân hạn|gia hạn|người dùng|hóa đơn|hoan tien|doi tra|doi lich|bao hanh)\b",
 ]
 
 
@@ -146,8 +149,39 @@ class SupportAgentService:
         except Exception:
             draft_citations = []
 
-        ref_clause = f" regarding **{active_order_id}**" if active_order_id else ""
+        is_vi = is_vietnamese_text(user_text)
+        if policy_snippet and is_vi:
+            top = draft_citations[0]
+            policy_snippet = (
+                f"Theo chính sách của chúng tôi ({top.excerpt}) "
+                f"[{top.filename} #{top.chunk_index}], chúng tôi sẽ ưu tiên xử lý sớm cho bạn."
+            )
+
         lowered_reason = reason.lower()
+        if is_vi:
+            ref_clause_vi = f" liên quan đến mã **{active_order_id}**" if active_order_id else ""
+            if "fraud" in lowered_reason or "dispute" in lowered_reason:
+                body = (
+                    f"Chào bạn, cảm ơn bạn đã phản ánh vấn đề khẩn cấp{ref_clause_vi}. "
+                    "Tôi đang kiểm tra ngay lịch sử tài khoản và hóa đơn để bảo vệ quyền lợi và xử lý triệt để khoản thanh toán cho bạn."
+                )
+            elif "timeout" in lowered_reason or "error" in lowered_reason:
+                body = (
+                    f"Chào bạn, xin lỗi vì sự gián đoạn tạm thời khi tra cứu{ref_clause_vi or ' hồ sơ của bạn'}. "
+                    "Tôi đã kiểm tra trực tiếp trên hệ thống và xác nhận tình trạng mới nhất để hỗ trợ bạn ngay."
+                )
+            else:
+                body = (
+                    f"Chào bạn, cảm ơn bạn đã liên hệ{ref_clause_vi}. "
+                    "Tôi đã xem lại toàn bộ lịch sử hội thoại và sẵn sàng hỗ trợ trực tiếp để giải quyết nhanh nhất cho bạn."
+                )
+            if policy_snippet:
+                draft = f"{body}\n\n{policy_snippet}\n\nBạn vui lòng xác nhận để tôi tiến hành bước tiếp theo nhé."
+            else:
+                draft = f"{body}\n\nBạn vui lòng xác nhận thêm thông tin cần thiết để tôi hoàn tất xử lý ngay cho bạn."
+            return draft, draft_citations
+
+        ref_clause = f" regarding **{active_order_id}**" if active_order_id else ""
         if "fraud" in lowered_reason or "dispute" in lowered_reason:
             body = (
                 f"Hello, thank you for flagging this urgent concern{ref_clause}. "
@@ -174,6 +208,29 @@ class SupportAgentService:
     @staticmethod
     def _format_appointment_details(apt: dict[str, Any], message: str) -> str:
         lowered = message.lower()
+        if is_vietnamese_text(message):
+            visit_label = (
+                "Khám từ xa qua Video (Telehealth)"
+                if apt["visit_type"] == "telehealth"
+                else "Khám trực tiếp tại phòng khám"
+            )
+            lines = [
+                f"Dưới đây là thông tin mới nhất cho lịch khám **{apt['appointment_id']}** ({apt['patient_name']}):",
+                f"- **Trạng thái:** `{apt['status']}`",
+                f"- **Bác sĩ & Chuyên khoa:** {apt['doctor_name']} — {apt['department']}",
+                f"- **Hình thức khám:** {visit_label}",
+                f"- **Thời gian hẹn:** {apt['scheduled_at']}",
+                f"- **Địa điểm:** {apt['location']}",
+                f"- **Bảo hiểm & Đồng chi trả:** {apt['insurance_plan']} (Ước tính co-pay: ${apt['copay_amount']:.2f})",
+            ]
+            if apt.get("notes"):
+                lines.append(f"- **Ghi chú phòng khám:** {apt['notes']}")
+            if any(k in lowered for k in ("hủy", "đổi lịch", "huy", "doi lich", "cancel", "reschedule")):
+                lines.append(
+                    "\nLịch khám hủy hoặc đổi trước ít nhất 24 giờ được miễn phí; hủy muộn trong vòng 24 giờ hoặc vắng mặt chịu phí $35."
+                )
+            return "\n".join(lines)
+
         visit_label = (
             "Telehealth Video Visit"
             if apt["visit_type"] == "telehealth"
@@ -199,6 +256,23 @@ class SupportAgentService:
     @staticmethod
     def _format_invoice_details(inv: dict[str, Any], message: str) -> str:
         lowered = message.lower()
+        if is_vietnamese_text(message):
+            lines = [
+                f"Dưới đây là thông tin mới nhất cho hóa đơn B2B SaaS **{inv['invoice_id']}** ({inv['account_name']}):",
+                f"- **Trạng thái:** `{inv['status']}`",
+                f"- **Gói dịch vụ:** {inv['plan_name']} ({inv['seat_count']} tài khoản được cấp phép)",
+                f"- **Tổng số tiền:** ${inv['amount']:,.2f} {inv['currency']}",
+                f"- **Hạn thanh toán & Điều khoản:** {inv['due_date']} ({inv['payment_terms']})",
+                f"- **Quản lý tài khoản:** `{inv['account_manager']}`",
+            ]
+            if inv.get("notes"):
+                lines.append(f"- **Ghi chú thanh toán:** {inv['notes']}")
+            if any(k in lowered for k in ("seat", "người dùng", "nâng cấp", "upgrade")):
+                lines.append(
+                    "\nBạn có thể bổ sung thêm seat bất kỳ lúc nào với mức phí tính theo tỷ lệ thời gian còn lại (pro-rated) của chu kỳ hiện tại."
+                )
+            return "\n".join(lines)
+
         lines = [
             f"Here are the latest details for B2B SaaS invoice **{inv['invoice_id']}** ({inv['account_name']}):",
             f"- **Status:** `{inv['status']}`",
@@ -230,6 +304,43 @@ class SupportAgentService:
             for it in order["items"]
         )
         lowered = message.lower()
+
+        if is_vietnamese_text(message):
+            lines = [
+                f"Dưới đây là thông tin mới nhất cho đơn hàng **{order['order_id']}** ({order['customer_name']}):",
+                f"- **Trạng thái:** `{order['status']}`",
+                f"- **Sản phẩm:** {items_str} (Tổng cộng: ${order['total_amount']:.2f} {order['currency']})",
+            ]
+            if order.get("carrier"):
+                tracking = order.get("tracking_number") or "Đang chờ đơn vị vận chuyển lấy hàng"
+                lines.append(f"- **Đơn vị vận chuyển & Mã vận đơn:** {order['carrier']} (`{tracking}`)")
+            if order.get("estimated_delivery"):
+                label = "Ngày đã giao" if order["status"] == "delivered" else "Dự kiến giao hàng"
+                lines.append(f"- **{label}:** {order['estimated_delivery']}")
+            if order.get("notes"):
+                lines.append(f"- **Cập nhật mới nhất:** {order['notes']}")
+
+            if "hủy" in lowered or "huy" in lowered or "cancel" in lowered:
+                if order["status"] == "processing":
+                    lines.append(
+                        "\nĐơn hàng đang ở trạng thái `processing`, nên bạn có thể hủy miễn phí trước khi bàn giao vận chuyển."
+                    )
+                elif order["status"] == "cancelled":
+                    lines.append("\nĐơn hàng này đã được hủy và hoàn tiền đang được xử lý.")
+                else:
+                    lines.append(
+                        f"\nĐơn hàng hiện đang ở trạng thái `{order['status']}`, nên không thể hủy trực tiếp và sẽ áp dụng quy trình đổi trả tiêu chuẩn sau khi nhận hàng."
+                    )
+            elif "địa chỉ" in lowered or "dia chi" in lowered or "address" in lowered:
+                if order["status"] == "processing":
+                    lines.append(
+                        "\nĐơn hàng đang ở trạng thái `processing`, nên vẫn có thể cập nhật địa chỉ giao hàng trước khi đơn vị vận chuyển lấy hàng."
+                    )
+                else:
+                    lines.append(
+                        f"\nĐơn hàng đã ở trạng thái `{order['status']}`, nên việc chuyển hướng địa chỉ phụ thuộc vào hãng vận chuyển và áp dụng phí $15."
+                    )
+            return "\n".join(lines)
 
         lines = [
             f"Here are the latest details for order **{order['order_id']}** ({order['customer_name']}):",
@@ -316,6 +427,7 @@ class SupportAgentService:
         fallback_reason: str | None = None
         rag_used = False
 
+        user_is_vi = is_vietnamese_text(user_text)
         explicit_order_match = ORDER_ID_PATTERN.search(user_text)
         explicit_order_id = explicit_order_match.group(0).upper() if explicit_order_match else None
         is_sensitive = self._matches_any(user_text, SENSITIVE_ESCALATION_PATTERNS)
@@ -365,13 +477,22 @@ class SupportAgentService:
                 ),
             )
             tool_calls.append(esc_record)
-            reply = (
-                f"I have escalated your conversation to a human support specialist "
-                f"(Ticket **{handoff_ticket.ticket_id}**, priority: `{handoff_ticket.priority}`).\n\n"
-                f"**Reason:** {handoff_ticket.reason}\n"
-                f"**Summary shared with specialist:** {handoff_ticket.summary}\n\n"
-                "A team member will follow up with you shortly."
-            )
+            if user_is_vi:
+                reply = (
+                    f"Tôi đã chuyển hội thoại của bạn tới chuyên viên hỗ trợ "
+                    f"(Mã ticket **{handoff_ticket.ticket_id}**, mức ưu tiên: `{handoff_ticket.priority}`).\n\n"
+                    f"**Lý do:** {handoff_ticket.reason}\n"
+                    f"**Tóm tắt gửi chuyên viên:** {handoff_ticket.summary}\n\n"
+                    "Chuyên viên của chúng tôi sẽ phản hồi bạn trong thời gian sớm nhất."
+                )
+            else:
+                reply = (
+                    f"I have escalated your conversation to a human support specialist "
+                    f"(Ticket **{handoff_ticket.ticket_id}**, priority: `{handoff_ticket.priority}`).\n\n"
+                    f"**Reason:** {handoff_ticket.reason}\n"
+                    f"**Summary shared with specialist:** {handoff_ticket.summary}\n\n"
+                    "A team member will follow up with you shortly."
+                )
             log_status = "handed_off"
 
         # 2. Order lookup (explicit ID or multi-turn follow-up referencing session's active_order_id)
@@ -415,14 +536,26 @@ class SupportAgentService:
                         fallback_reason = rag_res.fallback_reason
                     if not rag_res.insufficient_evidence:
                         citations = rag_res.citations
-                        reply += f"\n\n**Relevant Policy:**\n{rag_res.answer}"
+                        policy_heading = (
+                            "**Chính sách liên quan:**"
+                            if user_is_vi
+                            else "**Relevant Policy:**"
+                        )
+                        reply += f"\n\n{policy_heading}\n{rag_res.answer}"
 
             elif order_record.status == "not_found":
-                reply = (
-                    f"I checked our system for **{target_order_id}**, but no matching record was found "
-                    f"(`ORDER_NOT_FOUND`). Please verify your reference number (for example `ORD-1001`, `APT-2001`, or `INV-3001`) "
-                    "or let me know if you would like me to connect you with a human support agent."
-                )
+                if user_is_vi:
+                    reply = (
+                        f"Tôi đã kiểm tra hệ thống với mã **{target_order_id}** nhưng không tìm thấy dữ liệu phù hợp "
+                        f"(`ORDER_NOT_FOUND`). Bạn vui lòng kiểm tra lại mã tham chiếu (ví dụ `ORD-1001`, `APT-2001`, hoặc `INV-3001`) "
+                        "hoặc cho tôi biết nếu bạn muốn kết nối trực tiếp với nhân viên hỗ trợ."
+                    )
+                else:
+                    reply = (
+                        f"I checked our system for **{target_order_id}**, but no matching record was found "
+                        f"(`ORDER_NOT_FOUND`). Please verify your reference number (for example `ORD-1001`, `APT-2001`, or `INV-3001`) "
+                        "or let me know if you would like me to connect you with a human support agent."
+                    )
                 log_status = "order_not_found"
 
             else:
@@ -466,12 +599,19 @@ class SupportAgentService:
                     ),
                 )
                 tool_calls.append(esc_record)
-                reply = (
-                    f"I attempted to look up order **{target_order_id}**, but our order service "
-                    f"encountered a temporary issue (`{err_code}`). Rather than guessing your order status, "
-                    f"I have created priority handoff ticket **{handoff_ticket.ticket_id}** so a human "
-                    "specialist can verify your order right away."
-                )
+                if user_is_vi:
+                    reply = (
+                        f"Tôi đã thử tra cứu mã **{target_order_id}**, nhưng hệ thống tra cứu đang gặp sự cố tạm thời "
+                        f"(`{err_code}`). Để tránh đưa ra thông tin thiếu chính xác, tôi đã tạo ticket ưu tiên "
+                        f"**{handoff_ticket.ticket_id}** để chuyên viên kiểm tra và phản hồi bạn ngay lập tức."
+                    )
+                else:
+                    reply = (
+                        f"I attempted to look up order **{target_order_id}**, but our order service "
+                        f"encountered a temporary issue (`{err_code}`). Rather than guessing your order status, "
+                        f"I have created priority handoff ticket **{handoff_ticket.ticket_id}** so a human "
+                        "specialist can verify your order right away."
+                    )
 
         # 3. Knowledge base / RAG self-service Q&A
         else:

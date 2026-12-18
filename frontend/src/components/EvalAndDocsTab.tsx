@@ -6,14 +6,18 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Eye,
   FileText,
   Loader2,
+  Trash2,
   Upload,
+  X,
   XCircle,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type {
+  DocumentChunksResponse,
   DocumentInfo,
   EvalCompareResponse,
   EvalSimulateResponse,
@@ -81,6 +85,16 @@ export function EvalAndDocsTab({
   const [isDragging, setIsDragging] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
+
+  // Chunk Inspector Modal state
+  const [inspectDoc, setInspectDoc] = useState<DocumentInfo | null>(null);
+  const [chunksData, setChunksData] = useState<DocumentChunksResponse | null>(
+    null
+  );
+  const [loadingChunks, setLoadingChunks] = useState(false);
+  const [chunksError, setChunksError] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeScope: IndustryId | "all" = showAllIndustries ? "all" : industry;
@@ -219,6 +233,61 @@ export function EvalAndDocsTab({
     const droppedFile = e.dataTransfer.files?.[0];
     void handleFileSelected(droppedFile);
   };
+
+  const handleOpenChunks = async (doc: DocumentInfo) => {
+    setInspectDoc(doc);
+    setChunksData(null);
+    setChunksError(null);
+    setLoadingChunks(true);
+    try {
+      const res = await api.getDocumentChunks(doc.id);
+      setChunksData(res);
+    } catch (err) {
+      setChunksError(
+        err instanceof Error ? err.message : "Failed to load document chunks"
+      );
+    } finally {
+      setLoadingChunks(false);
+    }
+  };
+
+  const handleCloseChunks = () => {
+    setInspectDoc(null);
+    setChunksData(null);
+    setChunksError(null);
+  };
+
+  const handleDeleteDocument = async (doc: DocumentInfo) => {
+    if (!doc.is_custom || deletingDocId) return;
+    setDeletingDocId(doc.id);
+    setUploadSuccess(null);
+    setUploadError(null);
+    try {
+      await api.deleteDocument(doc.id);
+      if (inspectDoc?.id === doc.id) {
+        handleCloseChunks();
+      }
+      setUploadSuccess(t.evalDocs.deleteSuccess(doc.filename));
+      await loadDocuments();
+    } catch (err) {
+      setUploadError(
+        err instanceof Error ? err.message : "Failed to delete document"
+      );
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!inspectDoc) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        handleCloseChunks();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [inspectDoc]);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -521,17 +590,133 @@ export function EvalAndDocsTab({
                     </span>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-slate-500">
-                  <span>{formatBytes(doc.file_size)}</span>
+                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-500">
+                  <span className="hidden sm:inline">
+                    {formatBytes(doc.file_size)}
+                  </span>
                   <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
                     {doc.chunk_count} {t.evalDocs.chunksUnit}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenChunks(doc)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 font-sans text-[11px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/50 hover:text-blue-700"
+                  >
+                    <Eye className="h-3 w-3" />
+                    <span>{t.evalDocs.viewChunksBtn}</span>
+                  </button>
+                  {doc.is_custom && (
+                    <button
+                      type="button"
+                      disabled={deletingDocId === doc.id}
+                      onClick={() => void handleDeleteDocument(doc)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 font-sans text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+                    >
+                      {deletingDocId === doc.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3 w-3" />
+                      )}
+                      <span>
+                        {deletingDocId === doc.id
+                          ? t.evalDocs.deletingDocBtn
+                          : t.evalDocs.deleteDocBtn}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))
           )}
         </div>
       </section>
+
+      {/* Compact Chunk Inspector Modal */}
+      {inspectDoc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.evalDocs.chunksModalTitle(inspectDoc.filename)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]"
+          onClick={handleCloseChunks}
+        >
+          <div
+            className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_20px_50px_rgba(15,23,42,0.2)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileText className="h-4 w-4 shrink-0 text-blue-600" />
+                <h3 className="truncate text-sm font-semibold text-slate-900">
+                  {t.evalDocs.chunksModalTitle(inspectDoc.filename)}
+                </h3>
+                {chunksData && (
+                  <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                    {chunksData.total_chunks} {t.evalDocs.chunksUnit}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseChunks}
+                aria-label={t.evalDocs.chunksCloseBtn}
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="thin-scrollbar flex-1 space-y-3 overflow-y-auto bg-slate-50/50 p-5">
+              {loadingChunks ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                  <span>{t.evalDocs.chunksLoading}</span>
+                </div>
+              ) : chunksError ? (
+                <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                  {chunksError}
+                </div>
+              ) : !chunksData || chunksData.chunks.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  {t.evalDocs.chunksEmpty}
+                </div>
+              ) : (
+                chunksData.chunks.map((chunk) => (
+                  <div
+                    key={chunk.id}
+                    className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[10px] text-slate-500">
+                      <span className="rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700">
+                        #{chunk.chunk_index}
+                      </span>
+                      <span>
+                        {t.evalDocs.chunksCharRange(
+                          chunk.char_start,
+                          chunk.char_end
+                        )}
+                      </span>
+                    </div>
+                    <p className="whitespace-pre-wrap leading-relaxed text-slate-700">
+                      {chunk.content}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex justify-end border-t border-slate-100 bg-white px-5 py-3">
+              <button
+                type="button"
+                onClick={handleCloseChunks}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                {t.evalDocs.chunksCloseBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

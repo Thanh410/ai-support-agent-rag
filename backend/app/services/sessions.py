@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Literal
 import uuid
 
 from app.db import Database, utc_now_iso
@@ -12,6 +13,7 @@ from app.schemas.sessions import (
     HandoffActionResponse,
     MessageRecord,
     SessionDetailResponse,
+    SessionFeedbackRecord,
     SessionListResponse,
     SessionSummary,
 )
@@ -135,6 +137,16 @@ class SessionService:
             "SELECT COUNT(*) FROM handoff_tickets WHERE session_id = ?",
             (row["session_id"],),
         ).fetchone()[0]
+        fb_row = conn.execute(
+            """
+            SELECT rating FROM session_feedback
+            WHERE session_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 1
+            """,
+            (row["session_id"],),
+        ).fetchone()
+        latest_feedback = fb_row["rating"] if fb_row is not None else None
         return SessionSummary(
             session_id=row["session_id"],
             title=row["title"],
@@ -142,6 +154,7 @@ class SessionService:
             status=row["status"],
             message_count=int(msg_count),
             handoff_count=int(handoff_count),
+            latest_feedback=latest_feedback,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -190,6 +203,15 @@ class SessionService:
                 """,
                 (session_id,),
             ).fetchall()
+            feedback_rows = conn.execute(
+                """
+                SELECT id, session_id, message_id, rating, comment, created_at
+                FROM session_feedback
+                WHERE session_id = ? AND owner_id = ?
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (session_id, owner_id),
+            ).fetchall()
 
         messages = []
         for m in msg_rows:
@@ -223,9 +245,113 @@ class SessionService:
                 )
             )
         tickets = [self._row_to_handoff_ticket(t, row) for t in ticket_rows]
+        feedback = [
+            SessionFeedbackRecord(
+                id=f["id"],
+                session_id=f["session_id"],
+                message_id=f["message_id"],
+                rating=f["rating"],
+                comment=f["comment"],
+                created_at=f["created_at"],
+            )
+            for f in feedback_rows
+        ]
         return SessionDetailResponse(
-            session=summary, messages=messages, handoff_tickets=tickets
+            session=summary,
+            messages=messages,
+            handoff_tickets=tickets,
+            feedback=feedback,
         )
+
+    def submit_feedback(
+        self,
+        *,
+        session_id: str,
+        owner_id: str,
+        rating: Literal["up", "down"],
+        comment: str | None = None,
+        message_id: str | None = None,
+    ) -> SessionFeedbackRecord:
+        cleaned_comment = comment.strip() if comment and comment.strip() else None
+        cleaned_msg_id = message_id.strip() if message_id and message_id.strip() else None
+        now = utc_now_iso()
+
+        with self.db.connection() as conn:
+            sess_row = conn.execute(
+                "SELECT owner_id FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if sess_row is None:
+                raise SessionNotFoundError(f"Session '{session_id}' not found.")
+            if sess_row["owner_id"] != owner_id:
+                raise SessionAccessDeniedError(
+                    f"Access denied to session '{session_id}'."
+                )
+
+            existing = None
+            if cleaned_msg_id:
+                existing = conn.execute(
+                    """
+                    SELECT id FROM session_feedback
+                    WHERE session_id = ? AND owner_id = ? AND message_id = ?
+                    """,
+                    (session_id, owner_id, cleaned_msg_id),
+                ).fetchone()
+
+            if existing is not None:
+                fb_id = existing["id"]
+                conn.execute(
+                    """
+                    UPDATE session_feedback
+                    SET rating = ?, comment = ?, created_at = ?
+                    WHERE id = ?
+                    """,
+                    (rating, cleaned_comment, now, fb_id),
+                )
+            else:
+                fb_id = f"fb_{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    """
+                    INSERT INTO session_feedback (
+                        id, session_id, owner_id, message_id, rating, comment, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (fb_id, session_id, owner_id, cleaned_msg_id, rating, cleaned_comment, now),
+                )
+
+        return SessionFeedbackRecord(
+            id=fb_id,
+            session_id=session_id,
+            message_id=cleaned_msg_id,
+            rating=rating,
+            comment=cleaned_comment,
+            created_at=now,
+        )
+
+    def get_handoff_ticket_for_owner(
+        self, *, ticket_id: str, owner_id: str
+    ) -> HandoffTicket:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT ht.*, s.owner_id AS session_owner_id, s.title AS session_title,
+                       s.active_order_id AS session_active_order_id
+                FROM handoff_tickets ht
+                JOIN sessions s ON s.session_id = ht.session_id
+                WHERE ht.ticket_id = ?
+                """,
+                (ticket_id,),
+            ).fetchone()
+            if row is None:
+                raise HandoffNotFoundError(f"Handoff ticket '{ticket_id}' not found.")
+            if row["session_owner_id"] != owner_id:
+                raise SessionAccessDeniedError(
+                    f"Access denied to handoff ticket '{ticket_id}'."
+                )
+        ticket = self._row_to_handoff_ticket(row)
+        if not ticket.order_ref and row["session_active_order_id"]:
+            ticket.order_ref = row["session_active_order_id"]
+        return ticket
 
     @staticmethod
     def _row_to_handoff_ticket(row, session_row=None) -> HandoffTicket:
