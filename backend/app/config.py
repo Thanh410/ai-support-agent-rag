@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     llm_provider: Literal["mock", "gemini", "openai", "ollama", "groq"] = Field(
         default="mock", alias="LLM_PROVIDER"
     )
+    llm_fallback_providers: str | None = Field(
+        default=None, alias="LLM_FALLBACK_PROVIDERS"
+    )
+    chat_rate_limit_per_minute: int = Field(
+        default=60, ge=0, alias="CHAT_RATE_LIMIT_PER_MINUTE"
+    )
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
     openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
     openai_embedding_model: str = Field(
@@ -46,7 +52,7 @@ class Settings(BaseSettings):
 
     groq_api_key: str = Field(default="", alias="GROQ_API_KEY")
     groq_model: str = Field(
-        default="llama-3.3-70b-versatile", alias="GROQ_MODEL"
+        default="llama-3.1-8b-instant", alias="GROQ_MODEL"
     )
 
     ollama_base_url: str = Field(
@@ -107,6 +113,29 @@ class Settings(BaseSettings):
 
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    def resolved_fallback_providers(self) -> list[str]:
+        raw = self.llm_fallback_providers
+        if raw is None:
+            raw = "groq,mock" if self.llm_provider == "gemini" else ""
+        valid_providers = {"mock", "gemini", "openai", "ollama", "groq"}
+        resolved: list[str] = []
+        seen: set[str] = {self.llm_provider}
+        for token in raw.split(","):
+            candidate = token.strip().lower()
+            if not candidate or candidate in seen or candidate not in valid_providers:
+                continue
+            if candidate == "groq" and not self.groq_api_key.strip():
+                continue
+            if candidate == "openai" and not self.openai_api_key.strip():
+                continue
+            if candidate == "gemini" and not self.gemini_api_key.strip():
+                continue
+            if candidate == "ollama" and not self.ollama_base_url.strip():
+                continue
+            seen.add(candidate)
+            resolved.append(candidate)
+        return resolved
 
     @model_validator(mode="after")
     def validate_security_settings(self) -> "Settings":

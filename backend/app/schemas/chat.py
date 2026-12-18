@@ -43,6 +43,17 @@ class HandoffApproveRequest(BaseModel):
         return cleaned
 
 
+class XRayTrace(BaseModel):
+    provider_configured: str
+    provider_used: str
+    fallback_from: str | None = None
+    fallback_reason: str | None = None
+    fallback_triggered: bool = False
+    rag_used: bool = False
+    tool_count: int = 0
+    latency_ms: float = 0.0
+
+
 class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
     message: str = Field(..., min_length=1, max_length=4000)
@@ -57,4 +68,9 @@ class ChatResponse(BaseModel):
     insufficient_evidence: bool = False
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     handoff: HandoffTicket | None = None
+    handoff_ticket: HandoffTicket | None = None
+    provider_used: str | None = None
+    fallback_from: str | None = None
+    fallback_reason: str | None = None
+    xray_trace: XRayTrace | None = None
     latency_ms: float

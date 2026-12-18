@@ -20,6 +20,7 @@ export interface HealthStatus {
   invoice_count?: number;
   session_count: number;
   llm_provider: string;
+  llm_fallback_providers?: string[];
   demo_mode?: boolean;
 }
 
@@ -71,6 +72,17 @@ export interface HandoffActionResponse {
   appended_message: MessageRecord | null;
 }
 
+export interface XRayTrace {
+  provider_configured: string;
+  provider_used: string;
+  fallback_from?: string | null;
+  fallback_reason?: string | null;
+  fallback_triggered: boolean;
+  rag_used: boolean;
+  tool_count: number;
+  latency_ms: number;
+}
+
 export interface ChatResponse {
   request_id: string;
   session_id: string;
@@ -79,6 +91,11 @@ export interface ChatResponse {
   insufficient_evidence: boolean;
   tool_calls: ToolCallRecord[];
   handoff: HandoffTicket | null;
+  handoff_ticket?: HandoffTicket | null;
+  provider_used?: string | null;
+  fallback_from?: string | null;
+  fallback_reason?: string | null;
+  xray_trace?: XRayTrace | null;
   latency_ms: number;
 }
 
@@ -103,6 +120,10 @@ export interface MessageRecord {
   insufficient_evidence: boolean;
   handoff: HandoffTicket | null;
   request_id: string | null;
+  provider_used?: string | null;
+  fallback_from?: string | null;
+  fallback_reason?: string | null;
+  xray_trace?: XRayTrace | null;
   created_at: string;
 }
 

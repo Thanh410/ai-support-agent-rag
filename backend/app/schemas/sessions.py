@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from app.schemas.chat import HandoffTicket
+from app.schemas.chat import HandoffTicket, XRayTrace
 from app.schemas.documents import Citation
 from app.schemas.tools import ToolCallRecord
 
@@ -36,6 +36,10 @@ class MessageRecord(BaseModel):
     insufficient_evidence: bool = False
     handoff: HandoffTicket | None = None
     request_id: str | None = None
+    provider_used: str | None = None
+    fallback_from: str | None = None
+    fallback_reason: str | None = None
+    xray_trace: XRayTrace | None = None
     created_at: str
 
 

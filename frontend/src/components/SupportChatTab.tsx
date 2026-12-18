@@ -216,10 +216,14 @@ export function SupportChatTab({
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const xrayCitationRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const tempIdCounterRef = useRef(0);
 
   const loadSessionDetail = useCallback(async (sid: string) => {
     try {
@@ -339,15 +343,99 @@ export function SupportChatTab({
     setSending(true);
     if (!customText) setInput("");
 
+    const nowIso = new Date().toISOString();
+    tempIdCounterRef.current += 1;
+    const seq = tempIdCounterRef.current;
+    const tempUserId = `temp-user-${seq}`;
+    const tempAssistantId = `temp-assistant-${seq}`;
+    const optimisticSessionId = activeSessionId ?? "pending";
+
+    const optimisticUser: MessageRecord = {
+      id: tempUserId,
+      session_id: optimisticSessionId,
+      role: "user",
+      content: text,
+      citations: [],
+      tool_calls: [],
+      insufficient_evidence: false,
+      handoff: null,
+      request_id: null,
+      created_at: nowIso,
+    };
+
+    const optimisticAssistant: MessageRecord = {
+      id: tempAssistantId,
+      session_id: optimisticSessionId,
+      role: "assistant",
+      content: "",
+      citations: [],
+      tool_calls: [],
+      insufficient_evidence: false,
+      handoff: null,
+      request_id: null,
+      created_at: nowIso,
+    };
+
+    setMessages((prev) => [...prev, optimisticUser, optimisticAssistant]);
+    setStreamingMessageId(tempAssistantId);
+    setSelectedAssistantId(tempAssistantId);
+
     try {
-      const resp = await api.sendChat(text, activeSessionId, industry);
+      const resp = await api.sendChatStream(text, activeSessionId, industry, {
+        onDelta: (chunk) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? { ...m, content: m.content + chunk }
+                : m
+            )
+          );
+        },
+        onDone: (finalResp) => {
+          const resolvedHandoff =
+            finalResp.handoff ?? finalResp.handoff_ticket ?? null;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    session_id: finalResp.session_id,
+                    content: finalResp.reply,
+                    citations: finalResp.citations,
+                    tool_calls: finalResp.tool_calls,
+                    insufficient_evidence: finalResp.insufficient_evidence,
+                    handoff: resolvedHandoff,
+                    request_id: finalResp.request_id,
+                    provider_used:
+                      finalResp.provider_used ??
+                      finalResp.xray_trace?.provider_used ??
+                      null,
+                    fallback_from:
+                      finalResp.fallback_from ??
+                      finalResp.xray_trace?.fallback_from ??
+                      null,
+                    fallback_reason:
+                      finalResp.fallback_reason ??
+                      finalResp.xray_trace?.fallback_reason ??
+                      null,
+                    xray_trace: finalResp.xray_trace ?? null,
+                  }
+                : m
+            )
+          );
+        },
+      });
       onSessionChange(resp.session_id);
       setPrincipalId(api.getCurrentPrincipalId());
       await loadSessionDetail(resp.session_id);
       onDataChanged();
     } catch (err) {
+      setMessages((prev) =>
+        prev.filter((m) => m.id !== tempAssistantId || m.content.length > 0)
+      );
       setError(err instanceof Error ? err.message : "Failed to send message");
     } finally {
+      setStreamingMessageId(null);
       setSending(false);
     }
   };
@@ -613,7 +701,22 @@ export function SupportChatTab({
                           </span>
                         </div>
                         <div className="text-sm leading-relaxed text-slate-800">
-                          {renderFormattedText(msg.content)}
+                          {streamingMessageId === msg.id && !msg.content ? (
+                            <span className="inline-flex items-center gap-2 text-xs text-slate-500">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                              <span>{t.chat.agentThinking}</span>
+                            </span>
+                          ) : (
+                            <>
+                              {renderFormattedText(msg.content)}
+                              {streamingMessageId === msg.id && (
+                                <span
+                                  aria-hidden="true"
+                                  className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-blue-500/70 align-middle"
+                                />
+                              )}
+                            </>
+                          )}
                         </div>
                         {msg.citations.length > 0 && (
                           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -683,7 +786,22 @@ export function SupportChatTab({
                         )}
 
                         <div className="text-sm leading-relaxed text-slate-800">
-                          {renderFormattedText(msg.content)}
+                          {streamingMessageId === msg.id && !msg.content ? (
+                            <span className="inline-flex items-center gap-2 text-xs text-slate-500">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                              <span>{t.chat.agentThinking}</span>
+                            </span>
+                          ) : (
+                            <>
+                              {renderFormattedText(msg.content)}
+                              {streamingMessageId === msg.id && (
+                                <span
+                                  aria-hidden="true"
+                                  className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-blue-500/70 align-middle"
+                                />
+                              )}
+                            </>
+                          )}
                         </div>
 
                         {msg.insufficient_evidence && (
@@ -784,7 +902,7 @@ export function SupportChatTab({
             })
           )}
 
-          {sending && (
+          {sending && !streamingMessageId && (
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
               <span>{t.chat.agentThinking}</span>
@@ -906,6 +1024,64 @@ export function SupportChatTab({
               </div>
             ) : (
               <>
+                {/* AI Provider & Fallback (subtle telemetry) */}
+                {(inspectedMessage.provider_used ||
+                  inspectedMessage.xray_trace?.provider_used) && (
+                  <div
+                    className={`rounded-xl border p-3 text-xs ${
+                      inspectedMessage.fallback_from ||
+                      inspectedMessage.xray_trace?.fallback_from
+                        ? "border-amber-200 bg-amber-50/60"
+                        : "border-slate-200 bg-slate-50/70"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                        {t.chat.sectionProvider}
+                      </span>
+                      {(inspectedMessage.fallback_from ||
+                        inspectedMessage.xray_trace?.fallback_from) && (
+                        <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800">
+                          {t.chat.fallbackBadge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2 flex items-center justify-between rounded-lg border border-slate-200/80 bg-white px-2.5 py-1 font-mono text-[11px]">
+                      <span className="text-slate-500">
+                        {t.chat.providerUsedLabel}
+                      </span>
+                      <span className="font-semibold text-slate-900">
+                        {inspectedMessage.provider_used ??
+                          inspectedMessage.xray_trace?.provider_used}
+                      </span>
+                    </div>
+                    {(inspectedMessage.fallback_from ||
+                      inspectedMessage.xray_trace?.fallback_from) && (
+                      <div className="mt-1.5 space-y-1 text-[11px] text-amber-900/90">
+                        <div className="flex items-center justify-between font-mono text-[10px]">
+                          <span className="text-amber-800/80">
+                            {t.chat.fallbackFromLabel}
+                          </span>
+                          <span className="font-semibold text-amber-900">
+                            {inspectedMessage.fallback_from ??
+                              inspectedMessage.xray_trace?.fallback_from}{" "}
+                            →{" "}
+                            {inspectedMessage.provider_used ??
+                              inspectedMessage.xray_trace?.provider_used}
+                          </span>
+                        </div>
+                        {(inspectedMessage.fallback_reason ||
+                          inspectedMessage.xray_trace?.fallback_reason) && (
+                          <p className="rounded-md border border-amber-200/70 bg-white/80 px-2 py-1 text-[10px] leading-relaxed text-amber-900">
+                            {inspectedMessage.fallback_reason ??
+                              inspectedMessage.xray_trace?.fallback_reason}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Tool Execution */}
                 <div>
                   <h3 className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">

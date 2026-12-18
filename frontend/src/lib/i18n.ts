@@ -65,6 +65,10 @@ interface Translations {
     hmacVerified: string;
     principalLabel: string;
     tokenProtectedNote: string;
+    sectionProvider: string;
+    providerUsedLabel: string;
+    fallbackBadge: string;
+    fallbackFromLabel: string;
     sectionTools: string;
     noToolsExecuted: string;
     argsLabel: string;
@@ -267,6 +271,10 @@ const EN_TRANSLATIONS: Translations = {
     hmacVerified: "HMAC-SHA256 Verified",
     principalLabel: "principal_id",
     tokenProtectedNote: "Bearer token redacted from UI",
+    sectionProvider: "AI Provider & Fallback",
+    providerUsedLabel: "Active provider",
+    fallbackBadge: "Auto-Fallback",
+    fallbackFromLabel: "Recovered from",
     sectionTools: "Tool Execution",
     noToolsExecuted: "No tools invoked.",
     argsLabel: "args",
@@ -472,6 +480,10 @@ const VI_TRANSLATIONS: Translations = {
     hmacVerified: "HMAC-SHA256 Verified",
     principalLabel: "principal_id",
     tokenProtectedNote: "Bearer token được ẩn khỏi UI",
+    sectionProvider: "Nhà cung cấp AI & Fallback",
+    providerUsedLabel: "Provider đang dùng",
+    fallbackBadge: "Auto-Fallback",
+    fallbackFromLabel: "Chuyển từ",
     sectionTools: "Thực thi Tool",
     noToolsExecuted: "Không gọi tool ngoài.",
     argsLabel: "tham số",

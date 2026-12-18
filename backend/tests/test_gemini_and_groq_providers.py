@@ -127,11 +127,11 @@ def test_groq_settings_defaults_and_overrides(
     )
     assert default_cfg.llm_provider == "groq"
     assert default_cfg.groq_api_key == ""
-    assert default_cfg.groq_model == "llama-3.3-70b-versatile"
+    assert default_cfg.groq_model == "llama-3.1-8b-instant"
 
     placeholder_token = f"unit-test-token-{tmp_path.name}"
     monkeypatch.setenv("GROQ_API_KEY", placeholder_token)
-    monkeypatch.setenv("GROQ_MODEL", "llama-3.1-8b-instant")
+    monkeypatch.setenv("GROQ_MODEL", "qwen/qwen3-32b")
 
     override_cfg = Settings(
         _env_file=None,
@@ -139,7 +139,7 @@ def test_groq_settings_defaults_and_overrides(
         DATABASE_PATH=str(tmp_path / "groq_override.db"),
     )
     assert override_cfg.groq_api_key == placeholder_token
-    assert override_cfg.groq_model == "llama-3.1-8b-instant"
+    assert override_cfg.groq_model == "qwen/qwen3-32b"
 
 
 def test_groq_embeddings_use_deterministic_without_network(

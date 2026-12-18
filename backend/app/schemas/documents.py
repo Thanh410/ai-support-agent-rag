@@ -73,3 +73,6 @@ class RagQueryResponse(BaseModel):
     citations: list[Citation]
     top_score: float
     threshold: float
+    provider_used: str | None = None
+    fallback_from: str | None = None
+    fallback_reason: str | None = None

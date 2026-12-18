@@ -39,8 +39,12 @@ export function WebsiteWidgetPreview({
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const tempIdCounterRef = useRef(0);
 
   const loadMessages = useCallback(async (sid: string | null) => {
     if (!sid) {
@@ -100,14 +104,97 @@ export function WebsiteWidgetPreview({
     setSending(true);
     if (!customText) setInput("");
 
+    const nowIso = new Date().toISOString();
+    tempIdCounterRef.current += 1;
+    const seq = tempIdCounterRef.current;
+    const tempUserId = `temp-widget-user-${seq}`;
+    const tempAssistantId = `temp-widget-assistant-${seq}`;
+    const optimisticSessionId = activeSessionId ?? "pending";
+
+    const optimisticUser: MessageRecord = {
+      id: tempUserId,
+      session_id: optimisticSessionId,
+      role: "user",
+      content: text,
+      citations: [],
+      tool_calls: [],
+      insufficient_evidence: false,
+      handoff: null,
+      request_id: null,
+      created_at: nowIso,
+    };
+
+    const optimisticAssistant: MessageRecord = {
+      id: tempAssistantId,
+      session_id: optimisticSessionId,
+      role: "assistant",
+      content: "",
+      citations: [],
+      tool_calls: [],
+      insufficient_evidence: false,
+      handoff: null,
+      request_id: null,
+      created_at: nowIso,
+    };
+
+    setMessages((prev) => [...prev, optimisticUser, optimisticAssistant]);
+    setStreamingMessageId(tempAssistantId);
+
     try {
-      const resp = await api.sendChat(text, activeSessionId, industry);
+      const resp = await api.sendChatStream(text, activeSessionId, industry, {
+        onDelta: (chunk) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? { ...m, content: m.content + chunk }
+                : m
+            )
+          );
+        },
+        onDone: (finalResp) => {
+          const resolvedHandoff =
+            finalResp.handoff ?? finalResp.handoff_ticket ?? null;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    session_id: finalResp.session_id,
+                    content: finalResp.reply,
+                    citations: finalResp.citations,
+                    tool_calls: finalResp.tool_calls,
+                    insufficient_evidence: finalResp.insufficient_evidence,
+                    handoff: resolvedHandoff,
+                    request_id: finalResp.request_id,
+                    provider_used:
+                      finalResp.provider_used ??
+                      finalResp.xray_trace?.provider_used ??
+                      null,
+                    fallback_from:
+                      finalResp.fallback_from ??
+                      finalResp.xray_trace?.fallback_from ??
+                      null,
+                    fallback_reason:
+                      finalResp.fallback_reason ??
+                      finalResp.xray_trace?.fallback_reason ??
+                      null,
+                    xray_trace: finalResp.xray_trace ?? null,
+                  }
+                : m
+            )
+          );
+        },
+      });
       onSessionChange(resp.session_id);
       await loadMessages(resp.session_id);
       onDataChanged();
     } catch (err) {
+      setMessages((prev) =>
+        prev.filter((m) => m.id !== tempAssistantId || m.content.length > 0)
+      );
       setError(err instanceof Error ? err.message : "Failed to send message");
     } finally {
+      setStreamingMessageId(null);
       setSending(false);
     }
   };
@@ -210,7 +297,24 @@ export function WebsiteWidgetPreview({
                           <span>{t.chat.humanAgentLabel}</span>
                         </div>
                       )}
-                      <div className="whitespace-pre-wrap">{msg.content}</div>
+                      <div className="whitespace-pre-wrap">
+                        {streamingMessageId === msg.id && !msg.content ? (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+                            <Loader2 className="h-3 w-3 animate-spin text-blue-600" />
+                            <span>{t.chat.agentThinking}</span>
+                          </span>
+                        ) : (
+                          <>
+                            {msg.content}
+                            {streamingMessageId === msg.id && (
+                              <span
+                                aria-hidden="true"
+                                className="ml-0.5 inline-block h-3 w-1 animate-pulse rounded-[1px] bg-blue-500/70 align-middle"
+                              />
+                            )}
+                          </>
+                        )}
+                      </div>
                       {msg.citations.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {msg.citations.slice(0, 2).map((c, idx) => (
@@ -236,7 +340,7 @@ export function WebsiteWidgetPreview({
               })
             )}
 
-            {sending && (
+            {sending && !streamingMessageId && (
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                 <Loader2 className="h-3 w-3 animate-spin text-blue-600" />
                 <span>{t.chat.agentThinking}</span>

@@ -5,7 +5,7 @@ import logging
 import uuid
 
 from app.db import Database, utc_now_iso
-from app.schemas.chat import HandoffListResponse, HandoffTicket
+from app.schemas.chat import HandoffListResponse, HandoffTicket, XRayTrace
 from app.schemas.documents import Citation
 from app.schemas.logs import RequestLogEntry, RequestLogListResponse
 from app.schemas.sessions import (
@@ -103,6 +103,20 @@ class SessionService:
         title = self._derive_title(first_message)
         return self.create_session(owner_id=owner_id, title=title)
 
+    def verify_session_access(self, session_id: str | None, *, owner_id: str) -> None:
+        """Raise SessionAccessDeniedError if session_id exists and belongs to another principal."""
+        if not session_id or not session_id.strip():
+            return
+        sid = session_id.strip()
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT owner_id FROM sessions WHERE session_id = ?", (sid,)
+            ).fetchone()
+            if row is not None and row["owner_id"] != owner_id:
+                raise SessionAccessDeniedError(
+                    f"Access denied to session '{sid}'."
+                )
+
     @staticmethod
     def _derive_title(message: str | None) -> str:
         if not message:
@@ -177,23 +191,37 @@ class SessionService:
                 (session_id,),
             ).fetchall()
 
-        messages = [
-            MessageRecord(
-                id=m["id"],
-                session_id=m["session_id"],
-                role=m["role"],
-                content=m["content"],
-                citations=[Citation(**c) for c in json.loads(m["citations_json"])],
-                tool_calls=[ToolCallRecord(**t) for t in json.loads(m["tool_calls_json"])],
-                insufficient_evidence=bool(m["insufficient_evidence"]),
-                handoff=HandoffTicket(**json.loads(m["handoff_json"]))
-                if m["handoff_json"]
-                else None,
-                request_id=m["request_id"],
-                created_at=m["created_at"],
+        messages = []
+        for m in msg_rows:
+            raw_xray = m["xray_trace_json"] if "xray_trace_json" in m.keys() else None
+            xray_obj: XRayTrace | None = None
+            if raw_xray:
+                try:
+                    xray_obj = XRayTrace(**json.loads(raw_xray))
+                except Exception:
+                    xray_obj = None
+            messages.append(
+                MessageRecord(
+                    id=m["id"],
+                    session_id=m["session_id"],
+                    role=m["role"],
+                    content=m["content"],
+                    citations=[Citation(**c) for c in json.loads(m["citations_json"])],
+                    tool_calls=[
+                        ToolCallRecord(**t) for t in json.loads(m["tool_calls_json"])
+                    ],
+                    insufficient_evidence=bool(m["insufficient_evidence"]),
+                    handoff=HandoffTicket(**json.loads(m["handoff_json"]))
+                    if m["handoff_json"]
+                    else None,
+                    request_id=m["request_id"],
+                    provider_used=xray_obj.provider_used if xray_obj else None,
+                    fallback_from=xray_obj.fallback_from if xray_obj else None,
+                    fallback_reason=xray_obj.fallback_reason if xray_obj else None,
+                    xray_trace=xray_obj,
+                    created_at=m["created_at"],
+                )
             )
-            for m in msg_rows
-        ]
         tickets = [self._row_to_handoff_ticket(t, row) for t in ticket_rows]
         return SessionDetailResponse(
             session=summary, messages=messages, handoff_tickets=tickets
@@ -272,6 +300,7 @@ class SessionService:
         insufficient_evidence: bool = False,
         handoff: HandoffTicket | None = None,
         request_id: str | None = None,
+        xray_trace: XRayTrace | None = None,
         now: str | None = None,
     ) -> MessageRecord:
         msg_id = f"msg_{uuid.uuid4().hex[:12]}"
@@ -283,8 +312,8 @@ class SessionService:
             """
             INSERT INTO messages (
                 id, session_id, role, content, citations_json, tool_calls_json,
-                insufficient_evidence, handoff_json, request_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                insufficient_evidence, handoff_json, request_id, xray_trace_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 msg_id,
@@ -296,6 +325,7 @@ class SessionService:
                 1 if insufficient_evidence else 0,
                 json.dumps(handoff.model_dump()) if handoff else None,
                 request_id,
+                json.dumps(xray_trace.model_dump()) if xray_trace else None,
                 created_at,
             ),
         )
@@ -314,6 +344,10 @@ class SessionService:
             insufficient_evidence=insufficient_evidence,
             handoff=handoff,
             request_id=request_id,
+            provider_used=xray_trace.provider_used if xray_trace else None,
+            fallback_from=xray_trace.fallback_from if xray_trace else None,
+            fallback_reason=xray_trace.fallback_reason if xray_trace else None,
+            xray_trace=xray_trace,
             created_at=created_at,
         )
 
@@ -328,6 +362,7 @@ class SessionService:
         insufficient_evidence: bool = False,
         handoff: HandoffTicket | None = None,
         request_id: str | None = None,
+        xray_trace: XRayTrace | None = None,
     ) -> MessageRecord:
         with self.db.connection() as conn:
             return self._insert_message(
@@ -340,6 +375,7 @@ class SessionService:
                 insufficient_evidence=insufficient_evidence,
                 handoff=handoff,
                 request_id=request_id,
+                xray_trace=xray_trace,
             )
 
     def create_handoff_ticket(

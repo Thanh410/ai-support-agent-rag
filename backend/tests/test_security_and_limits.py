@@ -72,6 +72,7 @@ def test_public_health_and_auth_session_issue_distinct_principals(make_client):
             {"files": {"file": ("a.txt", b"hello", "text/plain")}},
         ),
         ("POST", "/api/chat", {"json": {"message": "hello"}}),
+        ("POST", "/api/chat/stream", {"json": {"message": "hello"}}),
         ("GET", "/api/sessions", {}),
         ("POST", "/api/sessions", {"json": {"title": "Test"}}),
         ("GET", "/api/sessions/sess_nonexistent", {}),

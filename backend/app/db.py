@@ -279,6 +279,7 @@ class Database:
                     insufficient_evidence INTEGER NOT NULL DEFAULT 0,
                     handoff_json TEXT,
                     request_id TEXT,
+                    xray_trace_json TEXT,
                     created_at TEXT NOT NULL
                 );
 
@@ -377,6 +378,7 @@ class Database:
             self._ensure_column(conn, "handoff_tickets", "approved_reply", "TEXT")
             self._ensure_column(conn, "handoff_tickets", "resolved_at", "TEXT")
             self._ensure_column(conn, "handoff_tickets", "order_ref", "TEXT")
+            self._ensure_column(conn, "messages", "xray_trace_json", "TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sessions_owner_id ON sessions(owner_id);"
             )

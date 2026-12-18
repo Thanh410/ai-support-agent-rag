@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import struct
+from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 import httpx
@@ -30,6 +31,17 @@ class LLMProviderError(RuntimeError):
         super().__init__(public_message)
         self.public_message = public_message
         self.error_code = error_code
+
+
+@dataclass
+class LLMGenerationResult:
+    """Generated RAG response text plus sanitized provider/fallback metadata."""
+
+    text: str
+    provider_used: str
+    fallback_from: str | None = None
+    fallback_reason: str | None = None
+    fallback_chain: list[str] = field(default_factory=list)
 
 STOPWORDS: frozenset[str] = frozenset(
     {
@@ -534,23 +546,94 @@ class LLMService:
 
         return embeddings
 
+    def _generate_for_provider(
+        self, provider_name: str, query: str, chunks: list[SearchChunkResult]
+    ) -> str:
+        if provider_name == "openai":
+            return self._generate_openai_rag(query, chunks)
+        if provider_name == "gemini":
+            return self._generate_gemini_rag(query, chunks)
+        if provider_name == "groq":
+            return self._generate_groq_rag(query, chunks)
+        if provider_name == "ollama":
+            return self._generate_ollama_rag(query, chunks)
+        return self._generate_mock_rag(query, chunks)
+
+    def generate_rag_answer_with_metadata(
+        self, query: str, chunks: list[SearchChunkResult]
+    ) -> LLMGenerationResult:
+        if not chunks:
+            return LLMGenerationResult(
+                text=(
+                    "I could not find sufficient evidence in the indexed knowledge base "
+                    "to answer this question accurately."
+                ),
+                provider_used=self.provider,
+                fallback_chain=[self.provider],
+            )
+
+        primary_provider = self.provider
+        candidates = [primary_provider, *self.settings.resolved_fallback_providers()]
+        attempted: list[str] = []
+        first_error: LLMProviderError | None = None
+
+        for idx, candidate in enumerate(candidates):
+            attempted.append(candidate)
+            try:
+                answer = self._generate_for_provider(candidate, query, chunks)
+            except LLMProviderError as exc:
+                if first_error is None:
+                    first_error = exc
+                has_next = idx + 1 < len(candidates)
+                if has_next:
+                    next_provider = candidates[idx + 1]
+                    logger.warning(
+                        json.dumps(
+                            {
+                                "event": "llm_provider_fallback_attempt",
+                                "failed_provider": candidate,
+                                "next_provider": next_provider,
+                                "error_code": exc.error_code,
+                            }
+                        )
+                    )
+                    continue
+                raise
+
+            if candidate != primary_provider and first_error is not None:
+                sanitized_reason = f"{first_error.error_code}: {first_error.public_message}"
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "llm_provider_fallback_succeeded",
+                            "fallback_from": primary_provider,
+                            "provider_used": candidate,
+                            "fallback_chain": attempted,
+                            "error_code": first_error.error_code,
+                        }
+                    )
+                )
+                return LLMGenerationResult(
+                    text=answer,
+                    provider_used=candidate,
+                    fallback_from=primary_provider,
+                    fallback_reason=sanitized_reason,
+                    fallback_chain=attempted,
+                )
+
+            return LLMGenerationResult(
+                text=answer,
+                provider_used=candidate,
+                fallback_chain=attempted,
+            )
+
+        assert first_error is not None
+        raise first_error
+
     def generate_rag_answer(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
-        if not chunks:
-            return (
-                "I could not find sufficient evidence in the indexed knowledge base "
-                "to answer this question accurately."
-            )
-        if self.provider == "openai":
-            return self._generate_openai_rag(query, chunks)
-        if self.provider == "gemini":
-            return self._generate_gemini_rag(query, chunks)
-        if self.provider == "groq":
-            return self._generate_groq_rag(query, chunks)
-        if self.provider == "ollama":
-            return self._generate_ollama_rag(query, chunks)
-        return self._generate_mock_rag(query, chunks)
+        return self.generate_rag_answer_with_metadata(query, chunks).text
 
     def _generate_mock_rag(
         self, query: str, chunks: list[SearchChunkResult]
@@ -695,6 +778,11 @@ class LLMService:
                     }
                 )
             )
+            if status_code == 429:
+                raise LLMProviderError(
+                    "AI chat service rate limit exceeded. Please try again shortly.",
+                    error_code="LLM_RATE_LIMIT",
+                ) from None
             raise LLMProviderError(
                 "AI chat service returned an upstream error. Please try again later.",
                 error_code="LLM_UPSTREAM_ERROR",
@@ -765,27 +853,130 @@ class LLMService:
     def _generate_gemini_rag(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
-        if not self.settings.gemini_api_key:
+        api_key = self.settings.gemini_api_key.strip()
+        if not api_key:
             raise RuntimeError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
+        model = self.settings.gemini_model
+        safe_endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent"
+        )
+        url = f"{safe_endpoint}?key={api_key}"
+        timeout = 30.0
         context = "\n\n".join(
             f"[{c.filename} #{c.chunk_index}]:\n{c.content}" for c in chunks
-        )
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.settings.gemini_model}:generateContent?key={self.settings.gemini_api_key}"
         )
         prompt = (
             "You are a precise customer support assistant. Answer ONLY using the provided "
             "sources and include inline citations like [filename #chunk_index]. Never invent facts.\n\n"
             f"Question: {query}\n\nSources:\n{context}"
         )
-        with self._build_http_client(30.0) as client:
-            resp = client.post(
-                url,
-                json={"contents": [{"parts": [{"text": prompt}]}]},
+        try:
+            with self._build_http_client(timeout) as client:
+                resp = client.post(
+                    url,
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                candidates = payload.get("candidates") if isinstance(payload, dict) else None
+                first_candidate = (
+                    candidates[0] if isinstance(candidates, list) and candidates else None
+                )
+                content_obj = (
+                    first_candidate.get("content")
+                    if isinstance(first_candidate, dict)
+                    else None
+                )
+                parts = (
+                    content_obj.get("parts") if isinstance(content_obj, dict) else None
+                )
+                first_part = parts[0] if isinstance(parts, list) and parts else None
+                text = (
+                    first_part.get("text") if isinstance(first_part, dict) else None
+                )
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError(
+                        "gemini chat response missing non-empty candidates[0].content.parts[0].text"
+                    )
+                return text.strip()
+        except httpx.TimeoutException as exc:
+            sanitized_exc = str(exc).replace(api_key, "[REDACTED]")
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "gemini_chat_timeout",
+                        "provider": "gemini",
+                        "endpoint": safe_endpoint,
+                        "model": model,
+                        "timeout_seconds": timeout,
+                        "internal_error": f"{type(exc).__name__}: {sanitized_exc}",
+                    }
+                )
             )
-            resp.raise_for_status()
-            return resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            raise LLMProviderError(
+                "AI chat service timed out. Please try again shortly.",
+                error_code="LLM_TIMEOUT",
+            ) from None
+        except httpx.HTTPStatusError as exc:
+            body_preview = exc.response.text[:300] if exc.response is not None else ""
+            status_code = exc.response.status_code if exc.response is not None else None
+            sanitized_exc = str(exc).replace(api_key, "[REDACTED]")
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "gemini_chat_http_error",
+                        "provider": "gemini",
+                        "endpoint": safe_endpoint,
+                        "model": model,
+                        "status_code": status_code,
+                        "internal_error": f"{type(exc).__name__}: {sanitized_exc}",
+                        "response_preview": body_preview.replace(api_key, "[REDACTED]"),
+                    }
+                )
+            )
+            if status_code == 429:
+                raise LLMProviderError(
+                    "AI chat service rate limit exceeded. Please try again shortly.",
+                    error_code="LLM_RATE_LIMIT",
+                ) from None
+            raise LLMProviderError(
+                "AI chat service returned an upstream error. Please try again later.",
+                error_code="LLM_UPSTREAM_ERROR",
+            ) from None
+        except httpx.RequestError as exc:
+            sanitized_exc = str(exc).replace(api_key, "[REDACTED]")
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "gemini_chat_request_error",
+                        "provider": "gemini",
+                        "endpoint": safe_endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {sanitized_exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "AI chat service is temporarily unreachable. Please try again later.",
+                error_code="LLM_UNAVAILABLE",
+            ) from None
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "gemini_chat_invalid_response",
+                        "provider": "gemini",
+                        "endpoint": safe_endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "AI chat service returned an unexpected response.",
+                error_code="LLM_INVALID_RESPONSE",
+            ) from None
 
     def _generate_ollama_rag(
         self, query: str, chunks: list[SearchChunkResult]

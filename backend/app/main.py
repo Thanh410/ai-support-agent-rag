@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from threading import Lock
+import time
 from typing import Any
 
 import httpx
@@ -19,7 +22,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import Settings, get_settings
@@ -78,6 +81,32 @@ logging.basicConfig(
 )
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+class PrincipalRateLimiter:
+    """Thread-safe per-principal sliding-window rate limiter (requests per 60s)."""
+
+    def __init__(self, max_requests_per_minute: int, window_seconds: float = 60.0) -> None:
+        self.max_requests = max_requests_per_minute
+        self.window_seconds = window_seconds
+        self._lock = Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check(self, principal_id: str) -> None:
+        if self.max_requests <= 0:
+            return
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            bucket = self._buckets.setdefault(principal_id, deque())
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_requests:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Rate limit exceeded. Please wait before sending more messages.",
+                )
+            bucket.append(now)
 
 
 @dataclass
@@ -165,6 +194,8 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.container = container
+    chat_rate_limiter = PrincipalRateLimiter(cfg.chat_rate_limit_per_minute)
+    app.state.chat_rate_limiter = chat_rate_limiter
 
     @app.exception_handler(LLMProviderError)
     async def handle_llm_provider_error(_request: Request, exc: LLMProviderError):
@@ -246,6 +277,7 @@ def create_app(
             "invoice_count": stats["invoice_count"],
             "session_count": stats["session_count"],
             "llm_provider": app.state.container.settings.llm_provider,
+            "llm_fallback_providers": app.state.container.settings.resolved_fallback_providers(),
             "demo_mode": app.state.container.settings.demo_mode,
         }
 
@@ -358,12 +390,38 @@ def create_app(
         payload: ChatRequest,
         principal: AuthPrincipal = Depends(get_current_principal),
     ) -> ChatResponse:
+        app.state.chat_rate_limiter.check(principal.principal_id)
         try:
             return app.state.container.agent.handle_chat(
                 payload, owner_id=principal.principal_id
             )
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @api_router.post("/chat/stream")
+    async def chat_stream(
+        payload: ChatRequest,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> StreamingResponse:
+        app.state.chat_rate_limiter.check(principal.principal_id)
+        try:
+            app.state.container.sessions.verify_session_access(
+                payload.session_id, owner_id=principal.principal_id
+            )
+        except SessionAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            app.state.container.agent.stream_chat(
+                payload, owner_id=principal.principal_id
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @api_router.get("/sessions", response_model=SessionListResponse)
     def list_sessions(

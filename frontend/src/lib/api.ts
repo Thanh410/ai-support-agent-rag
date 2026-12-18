@@ -199,6 +199,17 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
+export interface ChatStreamErrorEvent {
+  error_code: string;
+  message: string;
+}
+
+export interface ChatStreamCallbacks {
+  onDelta?: (deltaText: string) => void;
+  onDone?: (response: ChatResponse) => void;
+  onError?: (error: ChatStreamErrorEvent) => void;
+}
+
 export const api = {
   baseUrl: API_BASE,
 
@@ -248,6 +259,117 @@ export const api = {
         industry: industry || null,
       }),
     }),
+
+  sendChatStream: async (
+    message: string,
+    sessionId?: string | null,
+    industry?: IndustryId,
+    callbacks?: ChatStreamCallbacks,
+    signal?: AbortSignal
+  ): Promise<ChatResponse> => {
+    const res = await authorizedFetch("/api/chat/stream", () => ({
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify({
+        message,
+        session_id: sessionId || null,
+        industry: industry || null,
+      }),
+      signal,
+    }));
+
+    if (!res.ok) {
+      throw new Error(await parseError(res));
+    }
+
+    if (!res.body) {
+      throw new Error("Streaming response body is unavailable.");
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let doneResponse: ChatResponse | null = null;
+    let streamError: ChatStreamErrorEvent | null = null;
+
+    const processFrame = (rawFrame: string) => {
+      const trimmed = rawFrame.trim();
+      if (!trimmed) return;
+
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of trimmed.split("\n")) {
+        if (line.startsWith(":")) continue;
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          const rawVal = line.slice(5);
+          dataLines.push(rawVal.startsWith(" ") ? rawVal.slice(1) : rawVal);
+        }
+      }
+
+      if (dataLines.length === 0) return;
+      const dataStr = dataLines.join("\n");
+
+      if (eventName === "delta") {
+        const parsed = JSON.parse(dataStr) as { text?: unknown };
+        if (typeof parsed?.text === "string" && parsed.text.length > 0) {
+          callbacks?.onDelta?.(parsed.text);
+        }
+      } else if (eventName === "done") {
+        const parsed = JSON.parse(dataStr) as ChatResponse;
+        doneResponse = parsed;
+        callbacks?.onDone?.(parsed);
+      } else if (eventName === "error") {
+        const parsed = JSON.parse(dataStr) as Partial<ChatStreamErrorEvent>;
+        const errEvt: ChatStreamErrorEvent = {
+          error_code:
+            typeof parsed?.error_code === "string"
+              ? parsed.error_code
+              : "STREAM_ERROR",
+          message:
+            typeof parsed?.message === "string"
+              ? parsed.message
+              : "An error occurred while streaming the response.",
+        };
+        streamError = errEvt;
+        callbacks?.onError?.(errEvt);
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          processFrame(frame);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+
+      buffer += decoder.decode().replace(/\r\n/g, "\n");
+      if (buffer.trim()) {
+        processFrame(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (streamError) {
+      throw new Error((streamError as ChatStreamErrorEvent).message);
+    }
+    if (!doneResponse) {
+      throw new Error("Stream ended before receiving a final response.");
+    }
+    return doneResponse;
+  },
 
   listDocuments: (industry?: IndustryId | "all") => {
     const query = industry

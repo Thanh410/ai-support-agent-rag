@@ -567,6 +567,7 @@ class RAGService:
                 citations=[],
                 top_score=top_score,
                 threshold=search_res.threshold,
+                provider_used=self.llm.provider,
             )
 
         # Keep citations that are meaningfully relevant relative to threshold
@@ -575,7 +576,7 @@ class RAGService:
             c for c in search_res.results if c.score >= min_cite_score
         ] or [search_res.results[0]]
 
-        answer = self.llm.generate_rag_answer(query, relevant_chunks)
+        gen_result = self.llm.generate_rag_answer_with_metadata(query, relevant_chunks)
         citations = [
             Citation(
                 doc_id=c.doc_id,
@@ -591,9 +592,12 @@ class RAGService:
 
         return RagQueryResponse(
             query=query,
-            answer=answer,
+            answer=gen_result.text,
             insufficient_evidence=False,
             citations=citations,
             top_score=top_score,
             threshold=search_res.threshold,
+            provider_used=gen_result.provider_used,
+            fallback_from=gen_result.fallback_from,
+            fallback_reason=gen_result.fallback_reason,
         )

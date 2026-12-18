@@ -15,6 +15,7 @@ from app.schemas.tools import (
     SearchKnowledgeBaseArgs,
     ToolCallRecord,
 )
+from app.services.llm import LLMProviderError
 from app.services.rag import RAGService
 from app.services.sessions import SessionService
 
@@ -198,6 +199,7 @@ class ToolExecutor:
         args: SearchKnowledgeBaseArgs,
         *,
         owner_id: str | None = None,
+        raise_llm_errors: bool = False,
     ) -> tuple[RagQueryResponse, ToolCallRecord]:
         validated = SearchKnowledgeBaseArgs.model_validate(args.model_dump())
         started = time.perf_counter()
@@ -214,6 +216,8 @@ class ToolExecutor:
                 if rag_res.insufficient_evidence
                 else f"Retrieved {len(rag_res.citations)} citations (top_score={rag_res.top_score:.3f})"
             )
+            if rag_res.fallback_from and rag_res.provider_used:
+                summary += f" [fallback: {rag_res.fallback_from} -> {rag_res.provider_used}]"
             call_args: dict[str, Any] = {
                 "query": validated.query,
                 "top_k": validated.top_k,
@@ -226,6 +230,27 @@ class ToolExecutor:
                 status="success",
                 latency_ms=elapsed_ms,
                 result_summary=summary,
+            )
+        except LLMProviderError:
+            if raise_llm_errors:
+                raise
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            empty_res = RagQueryResponse(
+                query=validated.query,
+                answer="Knowledge base search is temporarily unavailable.",
+                insufficient_evidence=True,
+                citations=[],
+                top_score=0.0,
+                threshold=self.rag.settings.rag_similarity_threshold,
+            )
+            return empty_res, ToolCallRecord(
+                tool_name="search_knowledge_base",
+                arguments={"query": validated.query, "top_k": validated.top_k},
+                status="error",
+                latency_ms=elapsed_ms,
+                result_summary="Knowledge base search failed",
+                error_code="TOOL_ERROR",
+                public_message="Knowledge base search is temporarily unavailable. Please try again shortly.",
             )
         except Exception as exc:
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)

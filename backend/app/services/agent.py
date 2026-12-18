@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import time
 import uuid
-from typing import Any
+from typing import Any, AsyncIterator
 
 from app.config import Settings
 from app.db import Database
-from app.schemas.chat import ChatRequest, ChatResponse, HandoffTicket
+from app.schemas.chat import ChatRequest, ChatResponse, HandoffTicket, XRayTrace
 from app.schemas.documents import Citation
 from app.schemas.sessions import MessageRecord
 from app.schemas.tools import (
@@ -18,7 +19,7 @@ from app.schemas.tools import (
     SearchKnowledgeBaseArgs,
     ToolCallRecord,
 )
-from app.services.llm import LLMService
+from app.services.llm import LLMProviderError, LLMService
 from app.services.rag import RAGService
 from app.services.sessions import SessionService
 from app.services.tools import ToolExecutor
@@ -268,7 +269,14 @@ class SupportAgentService:
 
         return "\n".join(lines)
 
-    def handle_chat(self, request: ChatRequest, *, owner_id: str) -> ChatResponse:
+    def handle_chat(
+        self,
+        request: ChatRequest,
+        *,
+        owner_id: str,
+        raise_llm_errors: bool = False,
+        endpoint: str = "/api/chat",
+    ) -> ChatResponse:
         started = time.perf_counter()
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         user_text = request.message.strip()
@@ -303,6 +311,10 @@ class SupportAgentService:
         log_status = "ok"
         log_error_code: str | None = None
         log_public_message: str | None = None
+        provider_used: str = self.llm.provider
+        fallback_from: str | None = None
+        fallback_reason: str | None = None
+        rag_used = False
 
         explicit_order_match = ORDER_ID_PATTERN.search(user_text)
         explicit_order_id = explicit_order_match.group(0).upper() if explicit_order_match else None
@@ -385,6 +397,7 @@ class SupportAgentService:
 
                 # If user also asks a policy question (e.g., return/warranty/cancel/address/insurance/SLA policy), enrich with cited RAG
                 if has_policy_question:
+                    rag_used = True
                     rag_res, rag_record = self.tools.search_knowledge_base(
                         SearchKnowledgeBaseArgs(
                             query=user_text,
@@ -392,8 +405,14 @@ class SupportAgentService:
                             industry=request.industry,
                         ),
                         owner_id=owner_id,
+                        raise_llm_errors=raise_llm_errors,
                     )
                     tool_calls.append(rag_record)
+                    if rag_res.provider_used:
+                        provider_used = rag_res.provider_used
+                    if rag_res.fallback_from:
+                        fallback_from = rag_res.fallback_from
+                        fallback_reason = rag_res.fallback_reason
                     if not rag_res.insufficient_evidence:
                         citations = rag_res.citations
                         reply += f"\n\n**Relevant Policy:**\n{rag_res.answer}"
@@ -456,6 +475,7 @@ class SupportAgentService:
 
         # 3. Knowledge base / RAG self-service Q&A
         else:
+            rag_used = True
             rag_res, rag_record = self.tools.search_knowledge_base(
                 SearchKnowledgeBaseArgs(
                     query=user_text,
@@ -463,11 +483,17 @@ class SupportAgentService:
                     industry=request.industry,
                 ),
                 owner_id=owner_id,
+                raise_llm_errors=raise_llm_errors,
             )
             tool_calls.append(rag_record)
             insufficient_evidence = rag_res.insufficient_evidence
             citations = rag_res.citations
             reply = rag_res.answer
+            if rag_res.provider_used:
+                provider_used = rag_res.provider_used
+            if rag_res.fallback_from:
+                fallback_from = rag_res.fallback_from
+                fallback_reason = rag_res.fallback_reason
             if rag_record.status == "error":
                 log_status = "tool_error"
                 log_error_code = rag_record.error_code
@@ -476,6 +502,16 @@ class SupportAgentService:
                 log_status = "insufficient_evidence"
 
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        xray_trace = XRayTrace(
+            provider_configured=self.llm.provider,
+            provider_used=provider_used,
+            fallback_from=fallback_from,
+            fallback_reason=fallback_reason,
+            fallback_triggered=bool(fallback_from),
+            rag_used=rag_used,
+            tool_count=len(tool_calls),
+            latency_ms=latency_ms,
+        )
 
         # Persist assistant turn (client-safe fields only; internal_error is excluded from serialization)
         self.sessions.append_message(
@@ -487,6 +523,7 @@ class SupportAgentService:
             insufficient_evidence=insufficient_evidence,
             handoff=handoff_ticket,
             request_id=request_id,
+            xray_trace=xray_trace,
         )
 
         # Persist structured request log in SQLite (client-safe fields only)
@@ -494,7 +531,7 @@ class SupportAgentService:
             owner_id=owner_id,
             request_id=request_id,
             session_id=session.session_id,
-            endpoint="/api/chat",
+            endpoint=endpoint,
             input_message=user_text,
             tool_calls=tool_calls,
             handoff_triggered=handoff_ticket is not None,
@@ -523,7 +560,12 @@ class SupportAgentService:
                     "request_id": request_id,
                     "session_id": session.session_id,
                     "owner_id": owner_id,
+                    "endpoint": endpoint,
                     "status": log_status,
+                    "provider_configured": self.llm.provider,
+                    "provider_used": provider_used,
+                    "fallback_from": fallback_from,
+                    "fallback_reason": fallback_reason,
                     "latency_ms": latency_ms,
                     "insufficient_evidence": insufficient_evidence,
                     "handoff_ticket_id": handoff_ticket.ticket_id if handoff_ticket else None,
@@ -543,5 +585,93 @@ class SupportAgentService:
             insufficient_evidence=insufficient_evidence,
             tool_calls=tool_calls,
             handoff=handoff_ticket,
+            handoff_ticket=handoff_ticket,
+            provider_used=provider_used,
+            fallback_from=fallback_from,
+            fallback_reason=fallback_reason,
+            xray_trace=xray_trace,
             latency_ms=latency_ms,
         )
+
+    @staticmethod
+    def iter_reply_chunks(reply: str, words_per_chunk: int = 3) -> list[str]:
+        """Split reply into contiguous word/whitespace chunks whose join equals reply exactly."""
+        if not reply:
+            return []
+        tokens = re.findall(r"\S+\s*|\s+", reply)
+        if not tokens:
+            return [reply]
+        step = max(1, words_per_chunk)
+        return ["".join(tokens[i : i + step]) for i in range(0, len(tokens), step)]
+
+    @staticmethod
+    def format_sse_event(event: str, payload: dict[str, Any]) -> str:
+        return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    async def stream_chat(
+        self,
+        request: ChatRequest,
+        *,
+        owner_id: str,
+        chunk_delay_seconds: float = 0.01,
+    ) -> AsyncIterator[str]:
+        started = time.perf_counter()
+        try:
+            response = await asyncio.to_thread(
+                self.handle_chat,
+                request,
+                owner_id=owner_id,
+                raise_llm_errors=True,
+                endpoint="/api/chat/stream",
+            )
+        except LLMProviderError as exc:
+            latency_ms = round((time.perf_counter() - started) * 1000, 2)
+            self.sessions.record_request_log(
+                owner_id=owner_id,
+                request_id=f"req_{uuid.uuid4().hex[:12]}",
+                session_id=request.session_id,
+                endpoint="/api/chat/stream",
+                input_message=request.message.strip(),
+                tool_calls=[],
+                handoff_triggered=False,
+                handoff_ticket_id=None,
+                insufficient_evidence=False,
+                status="llm_error",
+                error_code=exc.error_code,
+                public_message=exc.public_message,
+                latency_ms=latency_ms,
+            )
+            yield self.format_sse_event(
+                "error",
+                {
+                    "error_code": exc.error_code,
+                    "message": exc.public_message,
+                },
+            )
+            return
+        except Exception as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "chat_stream_unexpected_error",
+                        "owner_id": owner_id,
+                        "session_id": request.session_id,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            yield self.format_sse_event(
+                "error",
+                {
+                    "error_code": "STREAM_INTERNAL_ERROR",
+                    "message": "An unexpected error occurred while streaming the response. Please try again.",
+                },
+            )
+            return
+
+        for chunk in self.iter_reply_chunks(response.reply):
+            yield self.format_sse_event("delta", {"text": chunk})
+            if chunk_delay_seconds > 0:
+                await asyncio.sleep(chunk_delay_seconds)
+
+        yield self.format_sse_event("done", response.model_dump())
