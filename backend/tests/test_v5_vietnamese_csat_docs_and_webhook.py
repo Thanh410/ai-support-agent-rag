@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import socket
+import ssl
+import threading
 
 import httpx
 import pytest
@@ -9,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.config import DEFAULT_DEMO_AUTH_SIGNING_SECRET, Settings
 from app.main import create_app
+from app.services import webhook as webhook_service
 
 
 def _make_webhook_app_client(
@@ -615,3 +619,298 @@ def test_handoff_webhook_blocks_dns_rebinding_to_private_ip_and_redirects_and_sa
     assert "timed out" in timeout_resp.json()["detail"].lower()
     assert "SECRET_HOOK_TOKEN" not in timeout_resp.text
     assert "corp-proxy.internal" not in timeout_resp.text
+
+
+def test_handoff_webhook_pins_validated_ip_against_toctou_dns_rebinding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Simulate TOCTOU DNS rebinding (public IP on check -> metadata IP on connect).
+
+    Exercises the real _PinnedIPHTTPTransport + _PinnedIPNetworkBackend stack
+    (no MockTransport) and verifies:
+    - DNS is resolved once during validation and never re-queried on POST.
+    - TCP connects strictly to the validated public IP (never 169.254.169.254 or env proxy).
+    - TLS SNI + certificate verification target the original hostname.
+    - HTTP Host header carries the original hostname.
+    """
+    dns_calls: list[tuple[str, int]] = []
+
+    def rebinding_getaddrinfo(host, port, *args, **kwargs):
+        dns_calls.append((str(host), int(port)))
+        if len(dns_calls) == 1:
+            # First lookup (validation): public IP
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("93.184.216.34", int(port)),
+                )
+            ]
+        # Subsequent lookup (if transport naively re-resolved DNS): cloud metadata IP!
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("169.254.169.254", int(port)),
+            )
+        ]
+
+    # Set malicious proxy env vars to confirm trust_env=False ignores them
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:9999")
+    monkeypatch.setattr(webhook_service.socket, "getaddrinfo", rebinding_getaddrinfo)
+
+    connect_calls: list[tuple[int, tuple]] = []
+    tls_handshakes: list[tuple[str | None, bool, ssl.VerifyMode]] = []
+    captured_raw_request: list[bytes] = []
+
+    class _InterceptedSocket:
+        """Minimal socket wrapper backed by a local socketpair to observe connect() & wire bytes."""
+
+        def __init__(self, family: int) -> None:
+            self.family = family
+            self._timeout: float | None = None
+            self._client_sock: socket.socket | None = None
+            self._server_thread: threading.Thread | None = None
+
+        def settimeout(self, value: float | None) -> None:
+            self._timeout = value
+            if self._client_sock is not None:
+                self._client_sock.settimeout(value)
+
+        def setsockopt(self, *args, **kwargs) -> None:
+            if self._client_sock is not None:
+                self._client_sock.setsockopt(*args, **kwargs)
+
+        def bind(self, address) -> None:
+            pass
+
+        def connect(self, address) -> None:
+            connect_calls.append((self.family, address))
+            # Fail loudly if anything ever attempts to touch private/metadata/proxy IPs
+            assert address[0] == "93.184.216.34", f"Unexpected TCP target: {address}"
+            client_sock, server_sock = socket.socketpair()
+            if self._timeout is not None:
+                client_sock.settimeout(self._timeout)
+            self._client_sock = client_sock
+
+            def _serve_once() -> None:
+                try:
+                    server_sock.settimeout(2.0)
+                    chunks: list[bytes] = []
+                    header_end = -1
+                    content_length = 0
+                    while True:
+                        data = server_sock.recv(4096)
+                        if not data:
+                            break
+                        chunks.append(data)
+                        buf = b"".join(chunks)
+                        if header_end == -1 and b"\r\n\r\n" in buf:
+                            header_end = buf.index(b"\r\n\r\n") + 4
+                            headers_text = buf[:header_end].decode("latin1")
+                            for line in headers_text.split("\r\n"):
+                                if line.lower().startswith("content-length:"):
+                                    content_length = int(line.split(":", 1)[1].strip())
+                        if header_end != -1 and len(buf) >= header_end + content_length:
+                            captured_raw_request.append(buf)
+                            break
+                    server_sock.sendall(
+                        b"HTTP/1.1 202 Accepted\r\n"
+                        b"Content-Type: text/plain\r\n"
+                        b"Content-Length: 2\r\n"
+                        b"Connection: close\r\n\r\n"
+                        b"ok"
+                    )
+                finally:
+                    server_sock.close()
+
+            self._server_thread = threading.Thread(target=_serve_once, daemon=True)
+            self._server_thread.start()
+
+        def send(self, data: bytes) -> int:
+            assert self._client_sock is not None
+            return self._client_sock.send(data)
+
+        def recv(self, bufsize: int) -> bytes:
+            assert self._client_sock is not None
+            return self._client_sock.recv(bufsize)
+
+        def close(self) -> None:
+            if self._client_sock is not None:
+                self._client_sock.close()
+            if self._server_thread is not None:
+                self._server_thread.join(timeout=2.0)
+
+        def getsockname(self):
+            return ("127.0.0.1", 54321)
+
+        def getpeername(self):
+            return ("93.184.216.34", 443)
+
+    def spy_wrap_socket(
+        self: ssl.SSLContext, sock, server_hostname=None, **kwargs
+    ):
+        tls_handshakes.append((server_hostname, self.check_hostname, self.verify_mode))
+        return sock
+
+    monkeypatch.setattr(webhook_service, "_create_tcp_socket", _InterceptedSocket)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", spy_wrap_socket)
+
+    client = _make_webhook_app_client(tmp_path / "toctou_rebind")
+    ticket_id = client.post(
+        "/api/chat",
+        json={"message": "Connect me to a human agent for ORD-1001."},
+    ).json()["handoff"]["ticket_id"]
+
+    resp = client.post(
+        f"/api/handoffs/{ticket_id}/webhook",
+        json={
+            "target_url": "https://rebind.example.com/hook?source=n8n",
+            "target_type": "n8n",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mode"] == "live"
+    assert body["delivered"] is True
+    assert body["status_code"] == 202
+    assert body["target_url"] == "https://rebind.example.com/hook?source=n8n"
+
+    # DNS resolved strictly ONCE (during validation); flipped metadata IP never touched
+    assert dns_calls == [("rebind.example.com", 443)]
+    assert connect_calls == [(socket.AF_INET, ("93.184.216.34", 443))]
+    # TLS SNI & certificate hostname check targeted the original domain
+    assert tls_handshakes == [("rebind.example.com", True, ssl.CERT_REQUIRED)]
+
+    assert len(captured_raw_request) == 1
+    raw_text = captured_raw_request[0].decode("utf-8")
+    assert raw_text.startswith("POST /hook?source=n8n HTTP/1.1\r\n")
+    assert "\r\nhost: rebind.example.com\r\n" in raw_text.lower()
+    assert ticket_id in raw_text
+
+
+def test_handoff_webhook_request_pins_ip_host_header_and_sni_for_ipv4_ipv6_and_custom_port(
+    tmp_path: Path,
+):
+    captured_requests: list[httpx.Request] = []
+
+    def spy_transport(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        return httpx.Response(200, text="ok", request=request)
+
+    # 1. IPv4 + custom port
+    v4_client = _make_webhook_app_client(
+        tmp_path / "pin_v4",
+        webhook_http_transport=httpx.MockTransport(spy_transport),
+        webhook_dns_resolver=lambda _host, _port: ["93.184.216.34"],
+    )
+    v4_ticket = v4_client.post(
+        "/api/chat",
+        json={"message": "Connect me to a human agent for ORD-1001."},
+    ).json()["handoff"]["ticket_id"]
+
+    v4_resp = v4_client.post(
+        f"/api/handoffs/{v4_ticket}/webhook",
+        json={"target_url": "https://hooks.example.com:8443/custom?k=v"},
+    )
+    assert v4_resp.status_code == 200
+    assert v4_resp.json()["target_url"] == "https://hooks.example.com:8443/custom?k=v"
+    req_v4 = captured_requests[-1]
+    assert req_v4.url.host == "93.184.216.34"
+    assert req_v4.url.port == 8443
+    assert req_v4.url.path == "/custom"
+    assert req_v4.url.query == b"k=v"
+    assert req_v4.headers["host"] == "hooks.example.com:8443"
+    assert req_v4.extensions["sni_hostname"] == "hooks.example.com"
+
+    # Port 0 is rejected as invalid
+    port0_resp = v4_client.post(
+        f"/api/handoffs/{v4_ticket}/webhook",
+        json={"target_url": "https://hooks.example.com:0/custom"},
+    )
+    assert port0_resp.status_code == 400
+
+    # 2. IPv6 public IP pinning
+    v6_client = _make_webhook_app_client(
+        tmp_path / "pin_v6",
+        webhook_http_transport=httpx.MockTransport(spy_transport),
+        webhook_dns_resolver=lambda _host, _port: ["2606:2800:220:1:248:1893:25c8:1946"],
+    )
+    v6_ticket = v6_client.post(
+        "/api/chat",
+        json={"message": "Connect me to a human agent for ORD-1002."},
+    ).json()["handoff"]["ticket_id"]
+
+    v6_resp = v6_client.post(
+        f"/api/handoffs/{v6_ticket}/webhook",
+        json={"target_url": "https://v6.example.com/ipv6"},
+    )
+    assert v6_resp.status_code == 200
+    req_v6 = captured_requests[-1]
+    assert req_v6.url.host == "2606:2800:220:1:248:1893:25c8:1946"
+    assert req_v6.headers["host"] == "v6.example.com"
+    assert req_v6.extensions["sni_hostname"] == "v6.example.com"
+
+
+def test_pinned_ip_network_backend_blocks_unpinned_or_private_targets_and_supports_validated_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Constructing backend with a private/metadata IP is immediately rejected
+    with pytest.raises(webhook_service.WebhookValidationError):
+        webhook_service._PinnedIPNetworkBackend(("169.254.169.254",), 443)
+
+    backend = webhook_service._PinnedIPNetworkBackend(
+        ("93.184.216.34", "93.184.216.35"), 443
+    )
+
+    def fail_if_socket_created(*args, **kwargs):
+        raise AssertionError("Socket must not be created for unpinned targets")
+
+    monkeypatch.setattr(webhook_service, "_create_tcp_socket", fail_if_socket_created)
+
+    for bad_host, bad_port in [
+        ("169.254.169.254", 443),
+        ("127.0.0.1", 443),
+        ("hooks.example.com", 443),
+        ("93.184.216.34", 8443),
+    ]:
+        with pytest.raises(webhook_service.WebhookValidationError):
+            backend.connect_tcp(bad_host, bad_port)
+
+    with pytest.raises(webhook_service.WebhookValidationError):
+        backend.connect_unix_socket("/var/run/docker.sock")
+
+    # Fallback across pre-validated public IPs without ever calling socket.getaddrinfo
+    def fail_if_dns_called(*args, **kwargs):
+        raise AssertionError("DNS must never be queried during connect_tcp")
+
+    monkeypatch.setattr(webhook_service.socket, "getaddrinfo", fail_if_dns_called)
+    attempted_ips: list[str] = []
+
+    class _FallbackFakeSocket:
+        def __init__(self, family: int) -> None:
+            self.closed = False
+
+        def settimeout(self, value) -> None:
+            pass
+
+        def setsockopt(self, *args, **kwargs) -> None:
+            pass
+
+        def connect(self, address) -> None:
+            attempted_ips.append(address[0])
+            if address[0] == "93.184.216.34":
+                raise OSError("first IP unreachable")
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(webhook_service, "_create_tcp_socket", _FallbackFakeSocket)
+    stream = backend.connect_tcp("93.184.216.34", 443, timeout=1.0)
+    stream.close()
+    assert attempted_ips == ["93.184.216.34", "93.184.216.35"]

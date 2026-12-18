@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass
 import ipaddress
 import json
 import logging
 import socket
 from typing import Any, Callable, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
+import httpcore
+from httpcore._backends.sync import SyncStream
 import httpx
 
 from app.db import utc_now_iso
@@ -51,6 +55,27 @@ class WebhookDeliveryError(RuntimeError):
     """Raised when live webhook delivery fails with a sanitized client-safe message."""
 
 
+@dataclass(frozen=True)
+class ValidatedWebhookTarget:
+    """Validated public HTTPS webhook target with pre-resolved IP addresses pinned."""
+
+    url: str
+    hostname: str
+    port: int
+    host_header: str
+    resolved_ips: tuple[str, ...]
+    pinned_ip: str
+    pinned_url: str
+
+
+def _format_host_for_url(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def _create_tcp_socket(family: int) -> socket.socket:
+    return socket.socket(family, socket.SOCK_STREAM)
+
+
 def _is_disallowed_ip(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> bool:
@@ -85,16 +110,16 @@ def default_dns_resolver(hostname: str, port: int) -> list[str]:
     return ips
 
 
-def validate_webhook_url(
+def resolve_and_validate_webhook_url(
     raw_url: str,
     *,
     dns_resolver: DNSResolver | None = None,
-) -> str:
-    """Validate that raw_url is a safe public HTTPS endpoint free of SSRF targets."""
+) -> ValidatedWebhookTarget:
+    """Validate that raw_url is a safe public HTTPS endpoint and pin its resolved IPs."""
     cleaned = raw_url.strip()
     if not cleaned:
         raise WebhookValidationError("Webhook URL must not be empty.")
-    if any(ch.isspace() for ch in cleaned):
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise WebhookValidationError("Webhook URL must not contain whitespace.")
 
     try:
@@ -110,18 +135,19 @@ def validate_webhook_url(
             "Webhook URL must not contain embedded credentials."
         )
 
-    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not hostname:
+    raw_hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not raw_hostname:
         raise WebhookValidationError("Webhook URL must include a valid hostname.")
 
     try:
-        port = parsed.port or 443
+        explicit_port = parsed.port
     except ValueError as exc:
         raise WebhookValidationError("Webhook URL contains an invalid port.") from exc
+    port = explicit_port if explicit_port is not None else 443
     if port < 1 or port > 65535:
         raise WebhookValidationError("Webhook URL contains an invalid port.")
 
-    if hostname in _BLOCKED_HOSTNAMES or hostname.endswith(_BLOCKED_SUFFIXES):
+    if raw_hostname in _BLOCKED_HOSTNAMES or raw_hostname.endswith(_BLOCKED_SUFFIXES):
         raise WebhookValidationError(
             "Webhook target host is blocked (localhost, internal, or metadata domain)."
         )
@@ -129,7 +155,7 @@ def validate_webhook_url(
     # 1. Check if hostname is directly an IP literal
     ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     try:
-        ip_literal = ipaddress.ip_address(hostname)
+        ip_literal = ipaddress.ip_address(raw_hostname)
     except ValueError:
         ip_literal = None
 
@@ -138,42 +164,208 @@ def validate_webhook_url(
             raise WebhookValidationError(
                 "Webhook target URL points to a disallowed private, loopback, or internal IP address."
             )
-        return cleaned
-
-    # 2. Resolve hostname and verify ALL returned IP addresses are public/global
-    resolver = dns_resolver or default_dns_resolver
-    try:
-        resolved_ips = resolver(hostname, port)
-    except Exception as exc:
-        logger.warning(
-            json.dumps(
-                {
-                    "event": "webhook_dns_resolution_failed",
-                    "hostname": hostname,
-                    "internal_error": f"{type(exc).__name__}: {exc}",
-                }
-            )
-        )
-        raise WebhookValidationError(
-            "Webhook hostname could not be resolved."
-        ) from None
-
-    if not resolved_ips:
-        raise WebhookValidationError("Webhook hostname did not resolve to any IP address.")
-
-    for ip_str in resolved_ips:
+        canonical_ip = str(ip_literal)
+        normalized_hostname = canonical_ip
+        validated_ips: tuple[str, ...] = (canonical_ip,)
+    else:
         try:
-            ip_obj = ipaddress.ip_address(ip_str)
-        except ValueError:
+            normalized_hostname = raw_hostname.encode("idna").decode("ascii")
+        except UnicodeError:
             raise WebhookValidationError(
-                "Webhook hostname resolved to an invalid network address."
+                "Webhook URL must include a valid hostname."
             ) from None
-        if _is_disallowed_ip(ip_obj):
+
+        if normalized_hostname in _BLOCKED_HOSTNAMES or normalized_hostname.endswith(
+            _BLOCKED_SUFFIXES
+        ):
             raise WebhookValidationError(
-                "Webhook target URL resolves to a disallowed private, loopback, or internal network address."
+                "Webhook target host is blocked (localhost, internal, or metadata domain)."
             )
 
-    return cleaned
+        # 2. Resolve hostname ONCE and verify ALL returned IP addresses are public/global
+        resolver = dns_resolver or default_dns_resolver
+        try:
+            resolved_ips = resolver(normalized_hostname, port)
+        except Exception as exc:
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "webhook_dns_resolution_failed",
+                        "hostname": normalized_hostname,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise WebhookValidationError(
+                "Webhook hostname could not be resolved."
+            ) from None
+
+        if not resolved_ips:
+            raise WebhookValidationError(
+                "Webhook hostname did not resolve to any IP address."
+            )
+
+        checked_ips: list[str] = []
+        for ip_str in resolved_ips:
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+            except ValueError:
+                raise WebhookValidationError(
+                    "Webhook hostname resolved to an invalid network address."
+                ) from None
+            if _is_disallowed_ip(ip_obj):
+                raise WebhookValidationError(
+                    "Webhook target URL resolves to a disallowed private, loopback, or internal network address."
+                )
+            canonical = str(ip_obj)
+            if canonical not in checked_ips:
+                checked_ips.append(canonical)
+        validated_ips = tuple(checked_ips)
+
+    pinned_ip = validated_ips[0]
+    host_part = _format_host_for_url(normalized_hostname)
+    host_header = host_part if port == 443 else f"{host_part}:{port}"
+    pinned_host_part = _format_host_for_url(pinned_ip)
+    pinned_netloc = pinned_host_part if port == 443 else f"{pinned_host_part}:{port}"
+    pinned_url = urlunsplit(("https", pinned_netloc, parsed.path or "/", parsed.query, ""))
+
+    return ValidatedWebhookTarget(
+        url=cleaned,
+        hostname=normalized_hostname,
+        port=port,
+        host_header=host_header,
+        resolved_ips=validated_ips,
+        pinned_ip=pinned_ip,
+        pinned_url=pinned_url,
+    )
+
+
+def validate_webhook_url(
+    raw_url: str,
+    *,
+    dns_resolver: DNSResolver | None = None,
+) -> str:
+    """Validate that raw_url is a safe public HTTPS endpoint free of SSRF targets."""
+    return resolve_and_validate_webhook_url(raw_url, dns_resolver=dns_resolver).url
+
+
+class _PinnedIPNetworkBackend(httpcore.NetworkBackend):
+    """Network backend that connects exclusively to pre-validated public IPs without DNS."""
+
+    def __init__(self, allowed_ips: tuple[str, ...], allowed_port: int) -> None:
+        if not allowed_ips:
+            raise WebhookValidationError(
+                "Webhook hostname did not resolve to any IP address."
+            )
+        canonical_ips: list[str] = []
+        for ip_str in allowed_ips:
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+            except ValueError:
+                raise WebhookValidationError(
+                    "Webhook hostname resolved to an invalid network address."
+                ) from None
+            if _is_disallowed_ip(ip_obj):
+                raise WebhookValidationError(
+                    "Webhook target URL resolves to a disallowed private, loopback, or internal network address."
+                )
+            canonical = str(ip_obj)
+            if canonical not in canonical_ips:
+                canonical_ips.append(canonical)
+
+        self._allowed_ips = tuple(canonical_ips)
+        self._allowed_ip_set = frozenset(canonical_ips)
+        self._allowed_port = allowed_port
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[tuple[int, int, int | bytes]] | None = None,
+    ) -> httpcore.NetworkStream:
+        normalized_host = host.strip("[]")
+        if normalized_host not in self._allowed_ip_set or port != self._allowed_port:
+            raise WebhookValidationError(
+                "Blocked webhook connection attempt to an unpinned host or port."
+            )
+
+        # Connect directly to validated numeric IP sockets without ever re-invoking DNS.
+        candidate_ips = [normalized_host] + [
+            ip for ip in self._allowed_ips if ip != normalized_host
+        ]
+        last_exc: Exception | None = None
+
+        for ip_str in candidate_ips:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if _is_disallowed_ip(ip_obj):
+                raise WebhookValidationError(
+                    "Webhook target URL resolves to a disallowed private, loopback, or internal network address."
+                )
+
+            family = (
+                socket.AF_INET6
+                if isinstance(ip_obj, ipaddress.IPv6Address)
+                else socket.AF_INET
+            )
+            sockaddr: tuple[Any, ...] = (
+                (ip_str, port, 0, 0) if family == socket.AF_INET6 else (ip_str, port)
+            )
+            sock: socket.socket | None = None
+            try:
+                sock = _create_tcp_socket(family)
+                if timeout is not None:
+                    sock.settimeout(timeout)
+                if local_address is not None:
+                    sock.bind((local_address, 0))
+                if socket_options is not None:
+                    for option in socket_options:
+                        sock.setsockopt(*option)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.connect(sockaddr)
+                return SyncStream(sock)
+            except socket.timeout as exc:
+                if sock is not None:
+                    sock.close()
+                last_exc = httpcore.ConnectTimeout(str(exc))
+            except OSError as exc:
+                if sock is not None:
+                    sock.close()
+                last_exc = httpcore.ConnectError(str(exc))
+
+        if last_exc is not None:
+            raise last_exc
+        raise httpcore.ConnectError("Unable to connect to pinned webhook IP.")
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[tuple[int, int, int | bytes]] | None = None,
+    ) -> httpcore.NetworkStream:
+        raise WebhookValidationError(
+            "Unix domain sockets are not permitted for webhook delivery."
+        )
+
+
+class _PinnedIPHTTPTransport(httpx.HTTPTransport):
+    """HTTPS transport pinned to pre-validated public IP addresses with strict TLS."""
+
+    def __init__(self, target: ValidatedWebhookTarget) -> None:
+        ssl_context = httpx.create_ssl_context(verify=True, trust_env=False)
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl_context,
+            max_connections=1,
+            max_keepalive_connections=0,
+            http1=True,
+            http2=False,
+            retries=0,
+            network_backend=_PinnedIPNetworkBackend(
+                allowed_ips=target.resolved_ips,
+                allowed_port=target.port,
+            ),
+        )
 
 
 def build_handoff_webhook_payload(
@@ -243,25 +435,32 @@ def dispatch_handoff_webhook(
             sent_at=sent_at,
         )
 
-    validated_url = validate_webhook_url(cleaned_url, dns_resolver=dns_resolver)
-
-    client_kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(timeout_seconds),
-        "follow_redirects": False,
-    }
-    if http_transport is not None:
-        client_kwargs["transport"] = http_transport
+    target = resolve_and_validate_webhook_url(cleaned_url, dns_resolver=dns_resolver)
+    transport = (
+        http_transport
+        if http_transport is not None
+        else _PinnedIPHTTPTransport(target)
+    )
 
     try:
-        with httpx.Client(**client_kwargs) as client:
-            resp = client.post(
-                validated_url,
+        with httpx.Client(
+            timeout=httpx.Timeout(timeout_seconds),
+            follow_redirects=False,
+            trust_env=False,
+            transport=transport,
+        ) as client:
+            request = client.build_request(
+                "POST",
+                target.pinned_url,
                 json=payload,
                 headers={
+                    "Host": target.host_header,
                     "Content-Type": "application/json",
                     "User-Agent": "SupportCopilot-Webhook/1.0",
                 },
+                extensions={"sni_hostname": target.hostname},
             )
+            resp = client.send(request)
     except httpx.TimeoutException as exc:
         logger.warning(
             json.dumps(
@@ -328,7 +527,7 @@ def dispatch_handoff_webhook(
         mode="live",
         delivered=delivered,
         status_code=resp.status_code,
-        target_url=validated_url,
+        target_url=target.url,
         message=msg,
         payload=payload,
         sent_at=sent_at,
