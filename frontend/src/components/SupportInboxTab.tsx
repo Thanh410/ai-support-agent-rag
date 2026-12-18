@@ -3,20 +3,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
-  Clock,
   FileText,
-  Headphones,
   Inbox,
   Loader2,
-  Package,
   RefreshCw,
   Send,
-  Sparkles,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { HandoffTicket } from "@/types/api";
+import type { HandoffTicket, MessageRecord } from "@/types/api";
 
 interface SupportInboxTabProps {
   onPendingCountChange: (pendingCount: number) => void;
@@ -24,55 +21,6 @@ interface SupportInboxTabProps {
 }
 
 type QueueFilter = "pending" | "resolved";
-
-function formatTimestamp(iso: string): string {
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
-}
-
-function parseSummaryBullets(summary: string): string[] {
-  const cleaned = summary.trim();
-  if (!cleaned) return [];
-  const rawParts = cleaned
-    .split(/\s*\|\s*|(?<=\.)\s+(?=[A-Z])/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  return rawParts.length > 0 ? rawParts : [cleaned];
-}
-
-function PriorityBadge({
-  priority,
-  label,
-}: {
-  priority: string;
-  label: string;
-}) {
-  const norm = priority.toLowerCase();
-  const styles =
-    norm === "urgent" || norm === "high"
-      ? "border-rose-200 bg-rose-50 text-rose-700"
-      : norm === "medium" || norm === "normal"
-      ? "border-amber-200 bg-amber-50 text-amber-800"
-      : "border-slate-200 bg-slate-100 text-slate-700";
-
-  return (
-    <span
-      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${styles}`}
-    >
-      {label}
-    </span>
-  );
-}
 
 export function SupportInboxTab({
   onPendingCountChange,
@@ -88,11 +36,30 @@ export function SupportInboxTab({
   const [draftText, setDraftText] = useState("");
   const [showCitations, setShowCitations] = useState(false);
 
+  const [sessionMessages, setSessionMessages] = useState<MessageRecord[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+
+  const fetchConversation = useCallback(async (sessionId: string | null) => {
+    if (!sessionId) {
+      setSessionMessages([]);
+      return;
+    }
+    setLoadingMessages(true);
+    try {
+      const detail = await api.getSessionDetail(sessionId);
+      setSessionMessages(detail.messages);
+    } catch {
+      setSessionMessages([]);
+    } finally {
+      setLoadingMessages(false);
+    }
+  }, []);
 
   const loadQueue = useCallback(
     async (activeFilter: QueueFilter, keepSelectedId?: string | null) => {
@@ -112,10 +79,9 @@ export function SupportInboxTab({
             : res.tickets[0]?.ticket_id ?? null;
         setSelectedId(nextSelected);
         const match = res.tickets.find((tk) => tk.ticket_id === nextSelected);
-        setDraftText(
-          match?.approved_reply || match?.ai_draft_reply || ""
-        );
+        setDraftText(match?.approved_reply || match?.ai_draft_reply || "");
         setShowCitations(false);
+        void fetchConversation(match?.session_id ?? null);
       } catch (err) {
         setError(
           err instanceof Error ? err.message : "Failed to load handoff queue"
@@ -124,14 +90,63 @@ export function SupportInboxTab({
         setLoading(false);
       }
     },
-    [onPendingCountChange]
+    [fetchConversation, onPendingCountChange]
   );
 
   useEffect(() => {
-    // Refresh the queue whenever the selected status filter changes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadQueue(filter);
-  }, [filter, loadQueue]);
+    let cancelled = false;
+
+    const initialLoad = async () => {
+      try {
+        const res = await api.listHandoffs(filter);
+        if (cancelled) return;
+        setTickets(res.tickets);
+        setPendingCount(res.pending_count);
+        setResolvedCount(res.resolved_count);
+        onPendingCountChange(res.pending_count);
+
+        const first = res.tickets[0] ?? null;
+        setSelectedId(first?.ticket_id ?? null);
+        setDraftText(first?.approved_reply || first?.ai_draft_reply || "");
+        setShowCitations(false);
+
+        if (first?.session_id) {
+          setLoadingMessages(true);
+          try {
+            const detail = await api.getSessionDetail(first.session_id);
+            if (!cancelled) {
+              setSessionMessages(detail.messages);
+            }
+          } catch {
+            if (!cancelled) {
+              setSessionMessages([]);
+            }
+          } finally {
+            if (!cancelled) {
+              setLoadingMessages(false);
+            }
+          }
+        } else {
+          setSessionMessages([]);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load handoff queue"
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void initialLoad();
+    return () => {
+      cancelled = true;
+    };
+  }, [filter, onPendingCountChange]);
 
   const selectedTicket = useMemo(
     () => tickets.find((tk) => tk.ticket_id === selectedId) ?? null,
@@ -144,6 +159,15 @@ export function SupportInboxTab({
     setShowCitations(false);
     setBanner(null);
     setError(null);
+    void fetchConversation(tk.session_id);
+  };
+
+  const handleFilterChange = (nextFilter: QueueFilter) => {
+    if (nextFilter === filter) return;
+    setLoading(true);
+    setBanner(null);
+    setError(null);
+    setFilter(nextFilter);
   };
 
   const handleApproveAndSend = async () => {
@@ -165,7 +189,7 @@ export function SupportInboxTab({
     }
   };
 
-  const handleMarkResolved = async () => {
+  const handleResolve = async () => {
     if (!selectedTicket || resolving) return;
     setResolving(true);
     setError(null);
@@ -185,129 +209,96 @@ export function SupportInboxTab({
   };
 
   const isResolvedTicket = selectedTicket?.status === "resolved";
-  const summaryBullets = selectedTicket
-    ? parseSummaryBullets(selectedTicket.summary)
-    : [];
   const draftCitations = selectedTicket?.draft_citations ?? [];
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      {/* LEFT COLUMN: Escalated Handoff Queue */}
-      <aside className="flex flex-col rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] lg:col-span-5">
-        <div className="border-b border-[#E2E8F0] p-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-2">
-                <Inbox className="h-4 w-4 text-[#2563EB]" />
-                <h2 className="text-sm font-semibold text-[#0F172A]">
-                  {t.inbox.queueTitle}
-                </h2>
-              </div>
-              <p className="mt-0.5 text-[11px] text-[#64748B]">
-                {t.inbox.queueSubtitle}
-              </p>
-            </div>
+    <div className="mx-auto grid max-w-6xl grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Left Column: Concise Ticket List */}
+      <aside className="flex h-[calc(100vh-116px)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)] lg:col-span-4">
+        <div className="border-b border-slate-100 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">
+              {t.inbox.title}
+            </h2>
             <button
               type="button"
               onClick={() => void loadQueue(filter, selectedId)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#334155] transition hover:border-[#CBD5E1] hover:bg-white"
+              aria-label="Refresh tickets"
+              className="rounded-lg border border-slate-200 p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-800"
             >
               <RefreshCw
-                className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
               />
-              <span>{t.inbox.refreshBtn}</span>
             </button>
           </div>
 
-          {/* Filter Tabs: Needs Review | Resolved */}
-          <div className="mt-3 grid grid-cols-2 gap-1 rounded-xl border border-[#E2E8F0] bg-[#F1F5F9] p-1">
+          <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
             <button
               type="button"
-              onClick={() => setFilter("pending")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              onClick={() => handleFilterChange("pending")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
                 filter === "pending"
-                  ? "bg-white text-[#2563EB] shadow-sm ring-1 ring-[#E2E8F0]"
-                  : "text-[#475569] hover:text-[#0F172A]"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              {t.inbox.tabNeedsReview(pendingCount)}
+              {t.inbox.pendingFilter(pendingCount)}
             </button>
             <button
               type="button"
-              onClick={() => setFilter("resolved")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              onClick={() => handleFilterChange("resolved")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
                 filter === "resolved"
-                  ? "bg-white text-emerald-700 shadow-sm ring-1 ring-[#E2E8F0]"
-                  : "text-[#475569] hover:text-[#0F172A]"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              {t.inbox.tabResolved(resolvedCount)}
+              {t.inbox.resolvedFilter(resolvedCount)}
             </button>
           </div>
         </div>
 
-        {/* Ticket List */}
-        <div className="thin-scrollbar max-h-[640px] flex-1 space-y-2.5 overflow-y-auto p-4">
+        <div className="thin-scrollbar flex-1 divide-y divide-slate-100 overflow-y-auto">
           {loading && tickets.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-xs text-[#64748B]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
-              <span>Loading…</span>
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
             </div>
           ) : tickets.length === 0 ? (
-            <div className="blueprint-grid rounded-xl border border-dashed border-[#CBD5E1] p-6 text-center text-xs leading-relaxed text-[#64748B]">
-              <Headphones className="mx-auto mb-2 h-6 w-6 text-[#94A3B8]" />
-              {filter === "pending" ? t.inbox.emptyPending : t.inbox.emptyResolved}
+            <div className="px-4 py-12 text-center text-xs text-slate-500">
+              {filter === "pending"
+                ? t.inbox.emptyPending
+                : t.inbox.emptyResolved}
             </div>
           ) : (
             tickets.map((tk) => {
               const active = tk.ticket_id === selectedId;
-              const pLabel =
-                t.inbox.priorityLabels[tk.priority.toLowerCase()] ||
-                tk.priority.toUpperCase();
+              const resolved = tk.status === "resolved";
               return (
                 <button
                   key={tk.ticket_id}
                   type="button"
                   onClick={() => handleSelectTicket(tk)}
-                  className={`w-full rounded-xl border p-3.5 text-left transition ${
-                    active
-                      ? "border-[#2563EB] bg-[#EFF6FF]/65 ring-2 ring-[#2563EB]/15"
-                      : "border-[#E2E8F0] bg-white hover:border-[#CBD5E1] hover:bg-[#F8FAFC]"
+                  className={`w-full px-4 py-3 text-left transition ${
+                    active ? "bg-blue-50/70" : "hover:bg-slate-50"
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <PriorityBadge priority={tk.priority} label={pLabel} />
-                      <span className="font-mono text-xs font-bold text-[#0F172A]">
-                        {tk.ticket_id}
-                      </span>
-                    </div>
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#64748B]">
-                      <Clock className="h-3 w-3" />
-                      {formatTimestamp(tk.created_at)}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-slate-900">
+                      {tk.ticket_id}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        resolved
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-amber-50 text-amber-700"
+                      }`}
+                    >
+                      {resolved ? t.inbox.statusResolved : t.inbox.statusPending}
                     </span>
                   </div>
-
-                  <div className="mt-2 line-clamp-2 text-xs font-semibold text-[#1E293B]">
-                    {tk.reason}
-                  </div>
-
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[#475569]">
-                    {tk.order_ref && (
-                      <span className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-semibold text-[#2563EB] ring-1 ring-[#BFDBFE]">
-                        <Package className="h-2.5 w-2.5" />
-                        {tk.order_ref}
-                      </span>
-                    )}
-                    <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[#475569]">
-                      {tk.session_id}
-                    </span>
-                    {(tk.draft_citations?.length ?? 0) > 0 && (
-                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-[#4F46E5]">
-                        {t.inbox.citedSourcesTag(tk.draft_citations?.length ?? 0)}
-                      </span>
-                    )}
-                  </div>
+                  <p className="mt-1 truncate text-xs text-slate-600">
+                    {tk.reason || tk.summary}
+                  </p>
                 </button>
               );
             })
@@ -315,204 +306,194 @@ export function SupportInboxTab({
         </div>
       </aside>
 
-      {/* RIGHT COLUMN: Ticket Detail & AI Draft Copilot */}
-      <section className="flex flex-col rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] lg:col-span-7">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[#2563EB]" />
-              <h2 className="text-sm font-semibold text-[#0F172A]">
-                {t.inbox.detailTitle}
-              </h2>
-            </div>
-            <p className="mt-0.5 text-[11px] text-[#64748B]">
-              {t.inbox.detailSubtitle}
-            </p>
+      {/* Right Column: Conversation + Editable AI Draft Reply + 2 Primary Buttons */}
+      <section className="flex h-[calc(100vh-116px)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)] lg:col-span-8">
+        {!selectedTicket ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-xs text-slate-500">
+            <Inbox className="mb-2 h-6 w-6 text-slate-400" />
+            <p>{t.inbox.selectTicketHint}</p>
           </div>
-
-          {selectedTicket && !isResolvedTicket && (
-            <button
-              type="button"
-              disabled={resolving || submitting}
-              onClick={() => void handleMarkResolved()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
-            >
-              {resolving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              )}
-              <span>
-                {resolving ? t.inbox.markingResolved : t.inbox.markResolvedBtn}
+        ) : (
+          <>
+            {/* Compact Ticket Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-sm font-semibold text-slate-900">
+                  {selectedTicket.ticket_id}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    isResolvedTicket
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-amber-50 text-amber-700"
+                  }`}
+                >
+                  {isResolvedTicket
+                    ? t.inbox.statusResolved
+                    : t.inbox.statusPending}
+                </span>
+                {selectedTicket.order_ref && (
+                  <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700">
+                    {selectedTicket.order_ref}
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-slate-400">
+                {selectedTicket.session_id}
               </span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex-1 space-y-4 p-5">
-          {banner && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-              <span>{banner}</span>
             </div>
-          )}
 
-          {error && (
-            <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
-              <span>{error}</span>
-            </div>
-          )}
+            {banner && (
+              <div className="mx-5 mt-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>{banner}</span>
+              </div>
+            )}
 
-          {!selectedTicket ? (
-            <div className="blueprint-grid flex min-h-[380px] flex-col items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] p-8 text-center text-xs text-[#64748B]">
-              <Inbox className="mb-2 h-7 w-7 text-[#94A3B8]" />
-              <p className="max-w-sm leading-relaxed">{t.inbox.selectTicketHint}</p>
-            </div>
-          ) : (
-            <>
-              {/* Ticket Meta Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-sm font-bold text-[#0F172A]">
-                    {selectedTicket.ticket_id}
-                  </span>
-                  <PriorityBadge
-                    priority={selectedTicket.priority}
-                    label={
-                      t.inbox.priorityLabels[
-                        selectedTicket.priority.toLowerCase()
-                      ] || selectedTicket.priority.toUpperCase()
-                    }
-                  />
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
-                      isResolvedTicket
-                        ? "bg-emerald-100 text-emerald-800"
-                        : "bg-amber-100 text-amber-800"
-                    }`}
-                  >
-                    {selectedTicket.status}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#475569]">
-                  {selectedTicket.order_ref && (
-                    <span className="rounded bg-white px-2 py-0.5 font-semibold text-[#2563EB] ring-1 ring-[#BFDBFE]">
-                      {t.inbox.recordRefLabel}: {selectedTicket.order_ref}
-                    </span>
-                  )}
-                  <span className="rounded bg-white px-2 py-0.5 ring-1 ring-[#E2E8F0]">
-                    {t.inbox.sessionRefLabel}: {selectedTicket.session_id}
-                  </span>
-                </div>
+            {error && (
+              <div className="mx-5 mt-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {/* Conversation Stream */}
+            <div className="thin-scrollbar flex-1 space-y-3 overflow-y-auto px-5 py-4">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                {t.inbox.conversationTitle}
               </div>
 
-              {/* Light-blue AI Conversation Summary block */}
-              <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1E3A8A]">
-                  <Sparkles className="h-3.5 w-3.5 text-[#2563EB]" />
-                  <span>{t.inbox.summaryTitle}</span>
+              {loadingMessages ? (
+                <div className="flex items-center gap-2 py-6 text-xs text-slate-500">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
                 </div>
-                <div className="mt-1 text-xs font-semibold text-[#0F172A]">
-                  {selectedTicket.reason}
+              ) : sessionMessages.length > 0 ? (
+                <div className="space-y-2.5">
+                  {sessionMessages.map((msg) => {
+                    const isUser = msg.role === "user";
+                    const isHuman = msg.role === "human_agent";
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                          isUser
+                            ? "border-slate-200 bg-slate-50 text-slate-800"
+                            : isHuman
+                            ? "border-emerald-200 bg-emerald-50/60 text-slate-800"
+                            : "border-blue-100 bg-blue-50/40 text-slate-800"
+                        }`}
+                      >
+                        <div className="mb-1 font-medium text-[11px] text-slate-500">
+                          {isUser
+                            ? t.inbox.customerLabel
+                            : isHuman
+                            ? t.inbox.agentLabel
+                            : t.inbox.aiLabel}
+                        </div>
+                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                      </div>
+                    );
+                  })}
                 </div>
-                <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed text-[#1E293B]">
-                  {summaryBullets.map((bullet, idx) => (
-                    <li key={idx}>{bullet}</li>
-                  ))}
-                </ul>
-              </div>
-
-              {/* AI Draft Reply (Human-in-the-Loop) Card */}
-              <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-semibold text-[#0F172A]">
-                      {isResolvedTicket && selectedTicket.approved_reply
-                        ? t.inbox.approvedReplyLabel
-                        : t.inbox.draftTitle}
-                    </h3>
-                    {!isResolvedTicket && (
-                      <p className="mt-0.5 text-[11px] text-[#64748B]">
-                        {t.inbox.draftSubtitle}
-                      </p>
-                    )}
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs leading-relaxed text-slate-700">
+                  <div className="mb-1 font-medium text-slate-900">
+                    {t.inbox.summaryFallbackTitle}: {selectedTicket.reason}
                   </div>
+                  <p>{selectedTicket.summary}</p>
+                </div>
+              )}
+            </div>
 
-                  {/* Citation Source Count Tag */}
+            {/* Editable AI Draft Reply + 2 Primary Buttons */}
+            <div className="border-t border-slate-100 bg-slate-50/50 p-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="ai-draft-reply"
+                  className="text-xs font-semibold text-slate-900"
+                >
+                  {isResolvedTicket && selectedTicket.approved_reply
+                    ? t.inbox.approvedReplyLabel
+                    : t.inbox.draftLabel}
+                </label>
+
+                {draftCitations.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setShowCitations((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold transition ${
-                      draftCitations.length > 0
-                        ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE]"
-                        : "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]"
-                    }`}
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 transition hover:border-blue-300 hover:text-blue-700"
                   >
                     <FileText className="h-3 w-3" />
                     <span>{t.inbox.citedSourcesTag(draftCitations.length)}</span>
                   </button>
-                </div>
-
-                {showCitations && draftCitations.length > 0 && (
-                  <div className="mt-3 space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                    {draftCitations.map((c, idx) => (
-                      <div
-                        key={`${c.doc_id}-${c.chunk_index}-${idx}`}
-                        className="rounded-lg border border-[#E2E8F0] bg-white p-2.5 text-[11px]"
-                      >
-                        <div className="flex items-center justify-between font-mono text-[10px] text-[#475569]">
-                          <span className="font-semibold text-[#1E3A8A]">
-                            {c.filename} #{c.chunk_index}
-                          </span>
-                          <span>score {c.score.toFixed(3)}</span>
-                        </div>
-                        <p className="mt-1 text-[#334155]">&ldquo;{c.excerpt}&rdquo;</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <textarea
-                  rows={6}
-                  value={draftText}
-                  disabled={isResolvedTicket || submitting}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  placeholder={t.inbox.draftPlaceholder}
-                  className="mt-3 w-full rounded-xl border border-[#CBD5E1] bg-white p-3 text-xs leading-relaxed text-[#0F172A] focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 disabled:bg-[#F8FAFC] disabled:text-[#475569]"
-                />
-
-                {!isResolvedTicket && (
-                  <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={submitting || !draftText.trim()}
-                      onClick={() => void handleApproveAndSend()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {submitting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Send className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {submitting
-                          ? t.inbox.approvingBtn
-                          : t.inbox.approveSendBtn}
-                      </span>
-                    </button>
-                  </div>
-                )}
-
-                {isResolvedTicket && selectedTicket.resolved_at && (
-                  <div className="mt-2 font-mono text-[10px] text-emerald-700">
-                    Resolved at {formatTimestamp(selectedTicket.resolved_at)}
-                  </div>
                 )}
               </div>
-            </>
-          )}
-        </div>
+
+              {showCitations && draftCitations.length > 0 && (
+                <div className="mb-2.5 space-y-1.5 rounded-xl border border-slate-200 bg-white p-2.5 text-[11px]">
+                  {draftCitations.map((c, idx) => (
+                    <div key={`${c.doc_id}-${c.chunk_index}-${idx}`}>
+                      <span className="font-mono font-semibold text-slate-800">
+                        {c.filename} #{c.chunk_index}:{" "}
+                      </span>
+                      <span className="text-slate-600">
+                        &ldquo;{c.excerpt}&rdquo;
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <textarea
+                id="ai-draft-reply"
+                rows={4}
+                value={draftText}
+                disabled={isResolvedTicket || submitting}
+                onChange={(e) => setDraftText(e.target.value)}
+                placeholder={t.inbox.draftPlaceholder}
+                className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 disabled:bg-slate-100 disabled:text-slate-500"
+              />
+
+              {!isResolvedTicket && (
+                <div className="mt-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={resolving || submitting}
+                    onClick={() => void handleResolve()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {resolving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    )}
+                    <span>
+                      {resolving ? t.inbox.resolvingBtn : t.inbox.resolveBtn}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={submitting || resolving || !draftText.trim()}
+                    onClick={() => void handleApproveAndSend()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {submitting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {submitting
+                        ? t.inbox.approvingBtn
+                        : t.inbox.approveSendBtn}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </section>
     </div>
   );

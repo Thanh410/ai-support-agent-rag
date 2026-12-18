@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "NovaTech AI Support Agent · Live Demo",
+  title: "Support Copilot · AI Customer Support",
   description:
-    "Recruiter-ready live demo of NovaTech AI Customer Support Agent & RAG Knowledge Base with HMAC-SHA256 auth, verifiable citations, tool calling, guardrails, human handoff, and Ollama local AI support.",
+    "Minimalist AI Customer Support Copilot & RAG Knowledge Base with verifiable citations, tool calling, guardrails, and human handoff.",
 };
 
 export default function RootLayout({
@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-[#F7F9FC] text-[#0F172A] antialiased">
+      <body className="min-h-screen bg-[#F9FAFB] text-[#0F172A] antialiased">
         {children}
       </body>
     </html>

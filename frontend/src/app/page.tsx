@@ -1,52 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArchitectureModal } from "@/components/ArchitectureModal";
+import { EvalAndDocsTab } from "@/components/EvalAndDocsTab";
 import { HeaderBar, type ActiveTab } from "@/components/HeaderBar";
-import { KnowledgeBaseTab } from "@/components/KnowledgeBaseTab";
-import { LogsAndEvalTab } from "@/components/LogsAndEvalTab";
 import { SupportChatTab } from "@/components/SupportChatTab";
 import { SupportInboxTab } from "@/components/SupportInboxTab";
 import { api } from "@/lib/api";
 import { LocaleProvider } from "@/lib/i18n";
-import type {
-  EvalReportResponse,
-  HealthStatus,
-  IndustryId,
-  ViewMode,
-} from "@/types/api";
+import type { IndustryId } from "@/types/api";
 
 function DashboardShell() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("chat");
-  const [viewMode, setViewMode] = useState<ViewMode>("business");
+  const [xrayEnabled, setXrayEnabled] = useState(false);
   const [industry, setIndustry] = useState<IndustryId>("ecommerce");
   const [pendingHandoffCount, setPendingHandoffCount] = useState(0);
-  const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
-  const [evalReport, setEvalReport] = useState<EvalReportResponse | null>(null);
-  const [architectureOpen, setArchitectureOpen] = useState(false);
-
-  const refreshHealth = useCallback(async () => {
-    try {
-      const data = await api.getHealth();
-      setHealth(data);
-      setHealthError(null);
-    } catch (err) {
-      setHealth(null);
-      setHealthError(
-        err instanceof Error ? err.message : "Health check failed"
-      );
-    }
-  }, []);
-
-  const refreshEvalSummary = useCallback(async () => {
-    try {
-      const report = await api.getEvalReport();
-      setEvalReport(report);
-    } catch {
-      // Keep default/previous eval indicator if report is unavailable.
-    }
-  }, []);
 
   const refreshPendingHandoffs = useCallback(async () => {
     try {
@@ -61,30 +28,6 @@ function DashboardShell() {
     let cancelled = false;
 
     const loadInitial = async () => {
-      try {
-        const data = await api.getHealth();
-        if (!cancelled) {
-          setHealth(data);
-          setHealthError(null);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setHealth(null);
-          setHealthError(
-            err instanceof Error ? err.message : "Health check failed"
-          );
-        }
-      }
-
-      try {
-        const report = await api.getEvalReport();
-        if (!cancelled) {
-          setEvalReport(report);
-        }
-      } catch {
-        // Keep default eval indicator when report is unavailable.
-      }
-
       try {
         const handoffs = await api.listHandoffs("pending");
         if (!cancelled) {
@@ -102,56 +45,33 @@ function DashboardShell() {
   }, []);
 
   return (
-    <div className="blueprint-canvas min-h-screen text-[#0F172A]">
+    <div className="min-h-screen bg-[#F9FAFB] text-[#0F172A]">
       <HeaderBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
-        viewMode={viewMode}
-        onViewModeChange={setViewMode}
+        xrayEnabled={xrayEnabled}
+        onXrayToggle={setXrayEnabled}
         industry={industry}
         onIndustryChange={setIndustry}
         pendingHandoffCount={pendingHandoffCount}
-        health={health}
-        healthError={healthError}
-        evalReport={evalReport}
-        onRefreshHealth={() => {
-          void refreshHealth();
-          void refreshEvalSummary();
-          void refreshPendingHandoffs();
-        }}
-        onOpenArchitecture={() => setArchitectureOpen(true)}
       />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6">
         {activeTab === "chat" && (
           <SupportChatTab
-            viewMode={viewMode}
+            xrayEnabled={xrayEnabled}
             industry={industry}
-            onDataChanged={() => {
-              void refreshHealth();
-              void refreshPendingHandoffs();
-            }}
+            onDataChanged={() => void refreshPendingHandoffs()}
           />
         )}
         {activeTab === "inbox" && (
           <SupportInboxTab
             onPendingCountChange={setPendingHandoffCount}
-            onDataChanged={() => void refreshHealth()}
+            onDataChanged={() => void refreshPendingHandoffs()}
           />
         )}
-        {activeTab === "kb" && (
-          <KnowledgeBaseTab
-            industry={industry}
-            onDataChanged={() => void refreshHealth()}
-          />
-        )}
-        {activeTab === "logs" && <LogsAndEvalTab />}
+        {activeTab === "eval" && <EvalAndDocsTab industry={industry} />}
       </main>
-
-      <ArchitectureModal
-        open={architectureOpen}
-        onClose={() => setArchitectureOpen(false)}
-      />
     </div>
   );
 }
