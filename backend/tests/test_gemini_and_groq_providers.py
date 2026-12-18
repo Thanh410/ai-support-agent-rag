@@ -81,8 +81,10 @@ def test_gemini_remote_embedding_requires_key_and_calls_embed_content(
         DATABASE_PATH=str(tmp_path / "gemini_missing_key.db"),
     )
     missing_key_service = LLMService(missing_key_settings)
-    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+    with pytest.raises(LLMProviderError) as missing_exc:
         missing_key_service.embed_text("return policy")
+    assert missing_exc.value.error_code == "LLM_NOT_CONFIGURED"
+    assert "GEMINI_API_KEY" not in str(missing_exc.value)
 
     captured_urls: list[str] = []
     placeholder_token = f"unit-test-token-{tmp_path.name}"
@@ -184,8 +186,12 @@ def test_groq_chat_completion_routing_and_missing_key(
         DATABASE_PATH=str(tmp_path / "groq_missing_key.db"),
     )
     missing_key_service = LLMService(missing_key_settings)
-    with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
-        missing_key_service.generate_rag_answer("What is the return policy?", [_sample_chunk()])
+    with pytest.raises(LLMProviderError) as missing_exc:
+        missing_key_service.generate_rag_answer(
+            "What is the return policy?", [_sample_chunk()]
+        )
+    assert missing_exc.value.error_code == "LLM_NOT_CONFIGURED"
+    assert "GROQ_API_KEY" not in str(missing_exc.value)
 
     captured: list[tuple[str, str | None, dict]] = []
     placeholder_token = f"unit-test-token-{tmp_path.name}"

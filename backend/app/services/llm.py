@@ -385,6 +385,35 @@ class LLMService:
             headers["Authorization"] = f"Bearer {api_key}"
         return headers
 
+    def _require_api_key(
+        self,
+        *,
+        provider: str,
+        env_var: str,
+        raw_value: str,
+        operation: str,
+    ) -> str:
+        api_key = raw_value.strip()
+        if api_key:
+            return api_key
+        logger.error(
+            json.dumps(
+                {
+                    "event": f"{provider}_{operation}_not_configured",
+                    "provider": provider,
+                    "operation": operation,
+                    "missing_credential": env_var,
+                }
+            )
+        )
+        service_label = (
+            "AI embedding service" if operation == "embedding" else "AI chat service"
+        )
+        raise LLMProviderError(
+            f"{service_label} is not configured. Please try again later.",
+            error_code="LLM_NOT_CONFIGURED",
+        )
+
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
@@ -404,12 +433,16 @@ class LLMService:
         return self.embed_texts([text])[0]
 
     def _embed_openai(self, texts: list[str]) -> list[list[float]]:
-        if not self.settings.openai_api_key:
-            raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        api_key = self._require_api_key(
+            provider="openai",
+            env_var="OPENAI_API_KEY",
+            raw_value=self.settings.openai_api_key,
+            operation="embedding",
+        )
         with self._build_http_client(20.0) as client:
             resp = client.post(
                 "https://api.openai.com/v1/embeddings",
-                headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
+                headers={"Authorization": f"Bearer {api_key}"},
                 json={
                     "model": self.settings.openai_embedding_model,
                     "input": texts,
@@ -424,11 +457,15 @@ class LLMService:
         model = self.settings.gemini_embedding_model.strip()
         if not model or model.lower() == "local":
             return [deterministic_embed(t) for t in texts]
-        if not self.settings.gemini_api_key:
-            raise RuntimeError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
+        api_key = self._require_api_key(
+            provider="gemini",
+            env_var="GEMINI_API_KEY",
+            raw_value=self.settings.gemini_api_key,
+            operation="embedding",
+        )
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:embedContent?key={self.settings.gemini_api_key}"
+            f"{model}:embedContent?key={api_key}"
         )
         embeddings: list[list[float]] = []
         with self._build_http_client(20.0) as client:
@@ -823,9 +860,12 @@ class LLMService:
     def _generate_openai_rag(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
-        api_key = self.settings.openai_api_key.strip()
-        if not api_key:
-            raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        api_key = self._require_api_key(
+            provider="openai",
+            env_var="OPENAI_API_KEY",
+            raw_value=self.settings.openai_api_key,
+            operation="chat",
+        )
         return self._generate_openai_compatible_rag(
             endpoint="https://api.openai.com/v1/chat/completions",
             api_key=api_key,
@@ -838,9 +878,12 @@ class LLMService:
     def _generate_groq_rag(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
-        api_key = self.settings.groq_api_key.strip()
-        if not api_key:
-            raise RuntimeError("GROQ_API_KEY is required when LLM_PROVIDER=groq")
+        api_key = self._require_api_key(
+            provider="groq",
+            env_var="GROQ_API_KEY",
+            raw_value=self.settings.groq_api_key,
+            operation="chat",
+        )
         return self._generate_openai_compatible_rag(
             endpoint="https://api.groq.com/openai/v1/chat/completions",
             api_key=api_key,
@@ -853,9 +896,12 @@ class LLMService:
     def _generate_gemini_rag(
         self, query: str, chunks: list[SearchChunkResult]
     ) -> str:
-        api_key = self.settings.gemini_api_key.strip()
-        if not api_key:
-            raise RuntimeError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
+        api_key = self._require_api_key(
+            provider="gemini",
+            env_var="GEMINI_API_KEY",
+            raw_value=self.settings.gemini_api_key,
+            operation="chat",
+        )
         model = self.settings.gemini_model
         safe_endpoint = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"

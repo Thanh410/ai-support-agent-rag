@@ -328,6 +328,231 @@ def test_fallback_disabled_preserves_sanitized_503_on_gemini_errors(tmp_path: Pa
     assert "internal-gemini.local" not in rag_resp.text
 
 
+def test_auto_fallback_gemini_missing_key_falls_back_to_groq_and_mock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_FALLBACK_PROVIDERS", raising=False)
+
+    # 1. Primary Gemini without key -> falls back directly to Groq without calling Gemini
+    groq_secret = "gsk_FALLBACK_WHEN_GEMINI_KEY_EMPTY"
+    seen_hosts: list[str] = []
+
+    def groq_handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        if request.url.host == "api.groq.com":
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "Unused items may be returned within 30 days [return_policy.md #0].",
+                            }
+                        }
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected host called: {request.url}")
+
+    client_groq = _make_authenticated_client(
+        tmp_path / "to_groq",
+        settings_kwargs={
+            "LLM_PROVIDER": "gemini",
+            "GEMINI_API_KEY": "",
+            "GEMINI_EMBEDDING_MODEL": "local",
+            "GROQ_API_KEY": groq_secret,
+        },
+        transport=httpx.MockTransport(groq_handler),
+    )
+    _upload_return_policy(client_groq)
+
+    resp_groq = client_groq.post(
+        "/api/chat",
+        json={"message": "What is the return and refund policy?"},
+    )
+    assert resp_groq.status_code == 200
+    body_groq = resp_groq.json()
+    assert seen_hosts == ["api.groq.com"]
+    assert "30 days" in body_groq["reply"]
+    assert body_groq["provider_used"] == "groq"
+    assert body_groq["fallback_from"] == "gemini"
+    assert (
+        body_groq["fallback_reason"]
+        and "LLM_NOT_CONFIGURED" in body_groq["fallback_reason"]
+    )
+    assert body_groq["xray_trace"]["provider_configured"] == "gemini"
+    assert body_groq["xray_trace"]["provider_used"] == "groq"
+    assert body_groq["xray_trace"]["fallback_from"] == "gemini"
+    assert body_groq["xray_trace"]["fallback_triggered"] is True
+    assert "GEMINI_API_KEY" not in resp_groq.text
+    assert groq_secret not in resp_groq.text
+
+    # 2. Primary Gemini without key AND no Groq key -> falls back cleanly to Mock
+    def fail_if_any_http(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected network call to {request.url}")
+
+    client_mock = _make_authenticated_client(
+        tmp_path / "to_mock",
+        settings_kwargs={
+            "LLM_PROVIDER": "gemini",
+            "GEMINI_API_KEY": "   ",
+            "GEMINI_EMBEDDING_MODEL": "local",
+            "GROQ_API_KEY": "",
+        },
+        transport=httpx.MockTransport(fail_if_any_http),
+    )
+    _upload_return_policy(client_mock)
+
+    resp_mock = client_mock.post(
+        "/api/chat",
+        json={"message": "What is the 30 day return and refund policy?"},
+    )
+    assert resp_mock.status_code == 200
+    body_mock = resp_mock.json()
+    assert "30 days" in body_mock["reply"]
+    assert body_mock["provider_used"] == "mock"
+    assert body_mock["fallback_from"] == "gemini"
+    assert (
+        body_mock["fallback_reason"]
+        and "LLM_NOT_CONFIGURED" in body_mock["fallback_reason"]
+    )
+    assert body_mock["xray_trace"]["fallback_triggered"] is True
+    assert "GEMINI_API_KEY" not in resp_mock.text
+
+
+def test_missing_credentials_return_sanitized_503_when_fallback_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected network call to {request.url}")
+
+    # 1. Gemini missing key + fallback disabled -> 503 on /api/rag/query & SSE error on /api/chat/stream
+    client_gemini = _make_authenticated_client(
+        tmp_path / "gemini_no_fb",
+        settings_kwargs={
+            "LLM_PROVIDER": "gemini",
+            "GEMINI_API_KEY": "",
+            "GEMINI_EMBEDDING_MODEL": "local",
+            "LLM_FALLBACK_PROVIDERS": "",
+        },
+        transport=httpx.MockTransport(fail_if_called),
+    )
+    _upload_return_policy(client_gemini)
+
+    rag_resp = client_gemini.post(
+        "/api/rag/query",
+        json={"query": "What is the return and refund policy?"},
+    )
+    assert rag_resp.status_code == 503
+    assert rag_resp.json()["error_code"] == "LLM_NOT_CONFIGURED"
+    assert "GEMINI_API_KEY" not in rag_resp.text
+
+    stream_resp = client_gemini.post(
+        "/api/chat/stream",
+        json={"message": "What is the return and refund policy?"},
+    )
+    assert stream_resp.status_code == 200
+    stream_events = _parse_sse_events(stream_resp.text)
+    assert len(stream_events) == 1
+    assert stream_events[0][0] == "error"
+    assert stream_events[0][1]["error_code"] == "LLM_NOT_CONFIGURED"
+    assert "GEMINI_API_KEY" not in stream_resp.text
+
+    # 2. Groq missing key (default fallback disabled) -> sanitized 503
+    client_groq = _make_authenticated_client(
+        tmp_path / "groq_no_key",
+        settings_kwargs={
+            "LLM_PROVIDER": "groq",
+            "GROQ_API_KEY": "",
+        },
+        transport=httpx.MockTransport(fail_if_called),
+    )
+    _upload_return_policy(client_groq)
+
+    groq_rag_resp = client_groq.post(
+        "/api/rag/query",
+        json={"query": "What is the return and refund policy?"},
+    )
+    assert groq_rag_resp.status_code == 503
+    assert groq_rag_resp.json()["error_code"] == "LLM_NOT_CONFIGURED"
+    assert "GROQ_API_KEY" not in groq_rag_resp.text
+
+    # 3. OpenAI missing key (embed & generate) -> sanitized LLMProviderError & 503 on upload
+    openai_settings = Settings(
+        _env_file=None,
+        LLM_PROVIDER="openai",
+        OPENAI_API_KEY="",
+        DATABASE_PATH=str(tmp_path / "openai_unit.db"),
+    )
+    openai_svc = LLMService(
+        openai_settings, http_transport=httpx.MockTransport(fail_if_called)
+    )
+    with pytest.raises(LLMProviderError) as openai_embed_exc:
+        openai_svc.embed_text("return policy")
+    assert openai_embed_exc.value.error_code == "LLM_NOT_CONFIGURED"
+    assert "OPENAI_API_KEY" not in str(openai_embed_exc.value)
+
+    with pytest.raises(LLMProviderError) as openai_chat_exc:
+        openai_svc.generate_rag_answer("What is the return policy?", [_sample_chunk()])
+    assert openai_chat_exc.value.error_code == "LLM_NOT_CONFIGURED"
+    assert "OPENAI_API_KEY" not in str(openai_chat_exc.value)
+
+    client_openai = _make_authenticated_client(
+        tmp_path / "openai_upload",
+        settings_kwargs={
+            "LLM_PROVIDER": "openai",
+            "OPENAI_API_KEY": "",
+        },
+        transport=httpx.MockTransport(fail_if_called),
+    )
+    upload_openai = client_openai.post(
+        "/api/documents/upload",
+        files={
+            "file": (
+                "return_policy.md",
+                b"# Return Policy\nUnused items may be returned within 30 days.",
+                "text/markdown",
+            )
+        },
+    )
+    assert upload_openai.status_code == 503
+    assert upload_openai.json()["error_code"] == "LLM_NOT_CONFIGURED"
+    assert "OPENAI_API_KEY" not in upload_openai.text
+
+    # 4. Gemini remote embedding missing key -> sanitized 503 on upload
+    client_gemini_remote = _make_authenticated_client(
+        tmp_path / "gemini_remote_embed",
+        settings_kwargs={
+            "LLM_PROVIDER": "gemini",
+            "GEMINI_API_KEY": "",
+            "GEMINI_EMBEDDING_MODEL": "text-embedding-004",
+        },
+        transport=httpx.MockTransport(fail_if_called),
+    )
+    upload_gemini = client_gemini_remote.post(
+        "/api/documents/upload",
+        files={
+            "file": (
+                "return_policy.md",
+                b"# Return Policy\nUnused items may be returned within 30 days.",
+                "text/markdown",
+            )
+        },
+    )
+    assert upload_gemini.status_code == 503
+    assert upload_gemini.json()["error_code"] == "LLM_NOT_CONFIGURED"
+    assert "GEMINI_API_KEY" not in upload_gemini.text
+
+
 # ---------------------------------------------------------------------------
 # 2. SSE Streaming Endpoint (`POST /api/chat/stream`)
 # ---------------------------------------------------------------------------
