@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import sqlite3
 from pathlib import Path
@@ -12,6 +13,7 @@ from app.services.eval_service import (
     GPT4O_MINI_OUTPUT_PER_1M,
     calculate_cost_per_1k_chats,
 )
+from app.services.sessions import HandoffAlreadyProcessedError
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +122,132 @@ def test_handoff_resolve_without_sending_chat_message(client):
 
     after_msgs = client.get(f"/api/sessions/{sid}").json()["messages"]
     assert len(after_msgs) == len(before_msgs)
+
+
+def test_handoff_approve_rejects_already_resolved_ticket_and_is_atomic(client):
+    chat_resp = client.post(
+        "/api/chat",
+        json={"message": "Please connect me to a human specialist for ORD-1001."},
+    )
+    assert chat_resp.status_code == 200
+    body = chat_resp.json()
+    sid = body["session_id"]
+    ticket_id = body["handoff"]["ticket_id"]
+
+    first_reply = "First approved specialist response for ORD-1001."
+    first_resp = client.post(
+        f"/api/handoffs/{ticket_id}/approve",
+        json={"reply_text": first_reply},
+    )
+    assert first_resp.status_code == 200
+    first_ticket = first_resp.json()["ticket"]
+    first_resolved_at = first_ticket["resolved_at"]
+    assert first_resolved_at is not None
+
+    msgs_after_first = client.get(f"/api/sessions/{sid}").json()["messages"]
+    human_msgs_after_first = [m for m in msgs_after_first if m["role"] == "human_agent"]
+    assert len(human_msgs_after_first) == 1
+
+    # Retrying approve on an already-resolved ticket must fail with 409 Conflict
+    second_resp = client.post(
+        f"/api/handoffs/{ticket_id}/approve",
+        json={"reply_text": "Duplicate retry reply that must be rejected."},
+    )
+    assert second_resp.status_code == 409
+
+    # Ticket fields and session messages must remain completely unchanged
+    resolved_list = client.get("/api/handoffs", params={"status": "resolved"}).json()
+    matched = [t for t in resolved_list["tickets"] if t["ticket_id"] == ticket_id]
+    assert len(matched) == 1
+    assert matched[0]["approved_reply"] == first_reply
+    assert matched[0]["resolved_at"] == first_resolved_at
+
+    msgs_after_retry = client.get(f"/api/sessions/{sid}").json()["messages"]
+    assert len(msgs_after_retry) == len(msgs_after_first)
+    human_msgs_after_retry = [m for m in msgs_after_retry if m["role"] == "human_agent"]
+    assert len(human_msgs_after_retry) == 1
+    assert human_msgs_after_retry[0]["content"] == first_reply
+
+
+def test_handoff_approve_rejects_ticket_resolved_without_reply(client):
+    chat_resp = client.post(
+        "/api/chat",
+        json={"message": "Please transfer me to a live agent right away."},
+    )
+    assert chat_resp.status_code == 200
+    body = chat_resp.json()
+    sid = body["session_id"]
+    ticket_id = body["handoff"]["ticket_id"]
+
+    resolve_resp = client.post(f"/api/handoffs/{ticket_id}/resolve")
+    assert resolve_resp.status_code == 200
+    resolved_at = resolve_resp.json()["ticket"]["resolved_at"]
+    msgs_before = client.get(f"/api/sessions/{sid}").json()["messages"]
+
+    approve_resp = client.post(
+        f"/api/handoffs/{ticket_id}/approve",
+        json={"reply_text": "Late specialist reply after already resolved."},
+    )
+    assert approve_resp.status_code == 409
+
+    resolved_list = client.get("/api/handoffs", params={"status": "resolved"}).json()
+    matched = [t for t in resolved_list["tickets"] if t["ticket_id"] == ticket_id]
+    assert len(matched) == 1
+    assert matched[0]["approved_reply"] is None
+    assert matched[0]["resolved_at"] == resolved_at
+
+    msgs_after = client.get(f"/api/sessions/{sid}").json()["messages"]
+    assert len(msgs_after) == len(msgs_before)
+    assert all(m["role"] != "human_agent" for m in msgs_after)
+
+
+def test_handoff_approve_accepts_pending_and_enforces_concurrent_atomicity(client):
+    chat_resp = client.post(
+        "/api/chat",
+        json={"message": "Please escalate my ORD-1002 inquiry to a human agent."},
+    )
+    assert chat_resp.status_code == 200
+    body = chat_resp.json()
+    sid = body["session_id"]
+    ticket_id = body["handoff"]["ticket_id"]
+
+    sessions_svc = client.app.state.container.sessions
+    with sessions_svc.db.connection() as conn:
+        conn.execute(
+            "UPDATE handoff_tickets SET status = 'pending' WHERE ticket_id = ?",
+            (ticket_id,),
+        )
+        owner_id = conn.execute(
+            "SELECT owner_id FROM sessions WHERE session_id = ?",
+            (sid,),
+        ).fetchone()["owner_id"]
+
+    def _try_approve(reply: str):
+        try:
+            res = sessions_svc.approve_handoff_ticket(
+                ticket_id=ticket_id, reply_text=reply, owner_id=owner_id
+            )
+            return ("ok", res)
+        except HandoffAlreadyProcessedError as exc:
+            return ("conflict", str(exc))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(
+            pool.map(
+                _try_approve,
+                ["Concurrent reply A", "Concurrent reply B"],
+            )
+        )
+
+    ok_outcomes = [o for o in outcomes if o[0] == "ok"]
+    conflict_outcomes = [o for o in outcomes if o[0] == "conflict"]
+    assert len(ok_outcomes) == 1
+    assert len(conflict_outcomes) == 1
+
+    msgs = client.get(f"/api/sessions/{sid}").json()["messages"]
+    human_msgs = [m for m in msgs if m["role"] == "human_agent"]
+    assert len(human_msgs) == 1
+    assert human_msgs[0]["content"] == ok_outcomes[0][1].ticket.approved_reply
 
 
 def test_handoff_cross_principal_isolation_and_auth_enforcement(make_client):

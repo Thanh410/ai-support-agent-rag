@@ -64,6 +64,7 @@ from app.services.rag import (
     read_upload_bounded,
 )
 from app.services.sessions import (
+    HandoffAlreadyProcessedError,
     HandoffNotFoundError,
     SessionAccessDeniedError,
     SessionNotFoundError,
@@ -438,6 +439,8 @@ def create_app(
             )
         except HandoffNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except HandoffAlreadyProcessedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SessionAccessDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:

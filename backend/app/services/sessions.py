@@ -32,8 +32,14 @@ class HandoffNotFoundError(Exception):
     """Raised when a referenced handoff ticket does not exist."""
 
 
+class HandoffAlreadyProcessedError(Exception):
+    """Raised when a handoff ticket is no longer in an approvable state."""
+
+
 class SessionService:
     """Multi-turn session persistence, handoff tickets, and structured request logs."""
+
+    _APPROVABLE_HANDOFF_STATUSES = ("open", "pending")
 
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -254,6 +260,63 @@ class SessionService:
                     (self._derive_title(title_if_default), now, session_id),
                 )
 
+    def _insert_message(
+        self,
+        conn,
+        *,
+        session_id: str,
+        role: str,
+        content: str,
+        citations: list[Citation] | None = None,
+        tool_calls: list[ToolCallRecord] | None = None,
+        insufficient_evidence: bool = False,
+        handoff: HandoffTicket | None = None,
+        request_id: str | None = None,
+        now: str | None = None,
+    ) -> MessageRecord:
+        msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+        created_at = now or utc_now_iso()
+        citations_list = citations or []
+        tool_calls_list = tool_calls or []
+
+        conn.execute(
+            """
+            INSERT INTO messages (
+                id, session_id, role, content, citations_json, tool_calls_json,
+                insufficient_evidence, handoff_json, request_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                msg_id,
+                session_id,
+                role,
+                content,
+                json.dumps([c.model_dump() for c in citations_list]),
+                json.dumps([t.model_dump() for t in tool_calls_list]),
+                1 if insufficient_evidence else 0,
+                json.dumps(handoff.model_dump()) if handoff else None,
+                request_id,
+                created_at,
+            ),
+        )
+        conn.execute(
+            "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
+            (created_at, session_id),
+        )
+
+        return MessageRecord(
+            id=msg_id,
+            session_id=session_id,
+            role=role,
+            content=content,
+            citations=citations_list,
+            tool_calls=tool_calls_list,
+            insufficient_evidence=insufficient_evidence,
+            handoff=handoff,
+            request_id=request_id,
+            created_at=created_at,
+        )
+
     def append_message(
         self,
         session_id: str,
@@ -266,49 +329,18 @@ class SessionService:
         handoff: HandoffTicket | None = None,
         request_id: str | None = None,
     ) -> MessageRecord:
-        msg_id = f"msg_{uuid.uuid4().hex[:12]}"
-        now = utc_now_iso()
-        citations_list = citations or []
-        tool_calls_list = tool_calls or []
-
         with self.db.connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO messages (
-                    id, session_id, role, content, citations_json, tool_calls_json,
-                    insufficient_evidence, handoff_json, request_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    msg_id,
-                    session_id,
-                    role,
-                    content,
-                    json.dumps([c.model_dump() for c in citations_list]),
-                    json.dumps([t.model_dump() for t in tool_calls_list]),
-                    1 if insufficient_evidence else 0,
-                    json.dumps(handoff.model_dump()) if handoff else None,
-                    request_id,
-                    now,
-                ),
+            return self._insert_message(
+                conn,
+                session_id=session_id,
+                role=role,
+                content=content,
+                citations=citations,
+                tool_calls=tool_calls,
+                insufficient_evidence=insufficient_evidence,
+                handoff=handoff,
+                request_id=request_id,
             )
-            conn.execute(
-                "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
-                (now, session_id),
-            )
-
-        return MessageRecord(
-            id=msg_id,
-            session_id=session_id,
-            role=role,
-            content=content,
-            citations=citations_list,
-            tool_calls=tool_calls_list,
-            insufficient_evidence=insufficient_evidence,
-            handoff=handoff,
-            request_id=request_id,
-            created_at=now,
-        )
 
     def create_handoff_ticket(
         self,
@@ -474,20 +506,40 @@ class SessionService:
                     f"Access denied to handoff ticket '{ticket_id}'."
                 )
 
+            current_status = (row["status"] or "").strip().lower()
+            if current_status not in self._APPROVABLE_HANDOFF_STATUSES:
+                raise HandoffAlreadyProcessedError(
+                    f"Handoff ticket '{ticket_id}' is already '{row['status']}' and cannot be approved again."
+                )
+
             existing_ticket = self._row_to_handoff_ticket(row)
             session_id = row["session_id"]
 
-            conn.execute(
+            cursor = conn.execute(
                 """
                 UPDATE handoff_tickets
                 SET status = 'resolved', approved_reply = ?, resolved_at = ?
-                WHERE ticket_id = ?
+                WHERE ticket_id = ? AND LOWER(TRIM(status)) IN ('open', 'pending')
                 """,
                 (cleaned_reply, now, ticket_id),
             )
+            if cursor.rowcount != 1:
+                raise HandoffAlreadyProcessedError(
+                    f"Handoff ticket '{ticket_id}' has already been processed."
+                )
+
             conn.execute(
                 "UPDATE sessions SET status = 'resolved', updated_at = ? WHERE session_id = ?",
                 (now, session_id),
+            )
+            appended_msg = self._insert_message(
+                conn,
+                session_id=session_id,
+                role="human_agent",
+                content=cleaned_reply,
+                citations=existing_ticket.draft_citations,
+                request_id=request_id,
+                now=now,
             )
             updated_row = conn.execute(
                 """
@@ -498,14 +550,6 @@ class SessionService:
                 """,
                 (ticket_id,),
             ).fetchone()
-
-        appended_msg = self.append_message(
-            session_id=session_id,
-            role="human_agent",
-            content=cleaned_reply,
-            citations=existing_ticket.draft_citations,
-            request_id=request_id,
-        )
 
         updated_ticket = self._row_to_handoff_ticket(updated_row)
         if not updated_ticket.order_ref and updated_row["session_active_order_id"]:
