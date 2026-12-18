@@ -11,7 +11,12 @@ from app.config import DEFAULT_DEMO_AUTH_SIGNING_SECRET, Settings
 from app.main import create_app
 from app.schemas.documents import SearchChunkResult
 from app.services import llm as llm_module
-from app.services.llm import EMBEDDING_DIM, LLMService, deterministic_embed
+from app.services.llm import (
+    EMBEDDING_DIM,
+    LLMProviderError,
+    LLMService,
+    deterministic_embed,
+)
 
 
 def _sample_chunk() -> SearchChunkResult:
@@ -306,3 +311,230 @@ def test_groq_end_to_end_rag_and_chat_flow(
     assert len(body["citations"]) == 1
     assert body["citations"][0]["filename"] == "groq_policy.md"
     assert seen_urls == ["https://api.groq.com/openai/v1/chat/completions"]
+
+
+def _authenticated_groq_client_with_doc(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transport: httpx.MockTransport,
+) -> tuple[TestClient, str]:
+    placeholder_token = f"unit-test-token-{tmp_path.name}"
+    monkeypatch.setenv("GROQ_API_KEY", placeholder_token)
+    settings = Settings(
+        _env_file=None,
+        DEMO_MODE=True,
+        AUTH_SIGNING_SECRET=DEFAULT_DEMO_AUTH_SIGNING_SECRET,
+        LLM_PROVIDER="groq",
+        DATABASE_PATH=str(tmp_path / "groq_error_test.db"),
+    )
+    app = create_app(
+        settings=settings,
+        auto_seed=False,
+        llm_http_transport=transport,
+    )
+    client = TestClient(app)
+    auth_resp = client.post("/api/auth/session")
+    assert auth_resp.status_code == 200
+    token = auth_resp.json()["token"]
+    client.headers.update({"Authorization": f"Bearer {token}"})
+
+    upload = client.post(
+        "/api/documents/upload",
+        files={
+            "file": (
+                "groq_policy.md",
+                b"# Return Policy\nUnused items may be returned within 30 days of delivery for a full refund.",
+                "text/markdown",
+            )
+        },
+    )
+    assert upload.status_code == 200
+    return client, placeholder_token
+
+
+def test_groq_timeout_wraps_in_llm_provider_error_and_returns_sanitized_503(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    placeholder_token = f"unit-test-token-{tmp_path.name}"
+    monkeypatch.setenv("GROQ_API_KEY", placeholder_token)
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout(
+            f"Upstream read timed out on internal-groq-edge.corp token={placeholder_token}",
+            request=request,
+        )
+
+    settings = Settings(
+        _env_file=None,
+        LLM_PROVIDER="groq",
+        DATABASE_PATH=str(tmp_path / "groq_timeout_unit.db"),
+    )
+    service = LLMService(settings, http_transport=httpx.MockTransport(timeout_handler))
+    with pytest.raises(LLMProviderError) as exc_info:
+        service.generate_rag_answer("What is the return policy?", [_sample_chunk()])
+
+    assert exc_info.value.error_code == "LLM_TIMEOUT"
+    assert "internal-groq-edge.corp" not in str(exc_info.value)
+    assert placeholder_token not in str(exc_info.value)
+    assert "ReadTimeout" not in str(exc_info.value)
+
+    client, api_token = _authenticated_groq_client_with_doc(
+        tmp_path / "http",
+        monkeypatch,
+        httpx.MockTransport(timeout_handler),
+    )
+    rag_resp = client.post(
+        "/api/rag/query",
+        json={"query": "What is the return and refund policy?"},
+    )
+    assert rag_resp.status_code == 503
+    payload = rag_resp.json()
+    assert payload["error_code"] == "LLM_TIMEOUT"
+    assert "internal-groq-edge.corp" not in rag_resp.text
+    assert placeholder_token not in rag_resp.text
+    assert api_token not in rag_resp.text
+    assert "ReadTimeout" not in rag_resp.text
+
+
+def test_groq_upstream_http_error_and_request_error_return_sanitized_503(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    placeholder_token = f"unit-test-token-{tmp_path.name}"
+    monkeypatch.setenv("GROQ_API_KEY", placeholder_token)
+
+    def http_error_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            502,
+            text=f"Upstream gateway crash at /srv/groq/proxy.go secret={placeholder_token}",
+            request=request,
+        )
+
+    settings = Settings(
+        _env_file=None,
+        LLM_PROVIDER="groq",
+        DATABASE_PATH=str(tmp_path / "groq_http_err_unit.db"),
+    )
+    service = LLMService(settings, http_transport=httpx.MockTransport(http_error_handler))
+    with pytest.raises(LLMProviderError) as exc_info:
+        service.generate_rag_answer("What is the return policy?", [_sample_chunk()])
+
+    assert exc_info.value.error_code == "LLM_UPSTREAM_ERROR"
+    assert "/srv/groq/proxy.go" not in str(exc_info.value)
+    assert placeholder_token not in str(exc_info.value)
+
+    client, api_token = _authenticated_groq_client_with_doc(
+        tmp_path / "http_err",
+        monkeypatch,
+        httpx.MockTransport(http_error_handler),
+    )
+    rag_resp = client.post(
+        "/api/rag/query",
+        json={"query": "What is the return and refund policy?"},
+    )
+    assert rag_resp.status_code == 503
+    assert rag_resp.json()["error_code"] == "LLM_UPSTREAM_ERROR"
+    assert "/srv/groq/proxy.go" not in rag_resp.text
+    assert placeholder_token not in rag_resp.text
+    assert api_token not in rag_resp.text
+
+    def connect_error_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(
+            f"[Errno 111] Connection refused to internal-groq.local token={placeholder_token}",
+            request=request,
+        )
+
+    service_conn = LLMService(
+        settings, http_transport=httpx.MockTransport(connect_error_handler)
+    )
+    with pytest.raises(LLMProviderError) as conn_exc:
+        service_conn.generate_rag_answer("What is the return policy?", [_sample_chunk()])
+    assert conn_exc.value.error_code == "LLM_UNAVAILABLE"
+    assert "internal-groq.local" not in str(conn_exc.value)
+    assert "Errno 111" not in str(conn_exc.value)
+
+    client_conn, _ = _authenticated_groq_client_with_doc(
+        tmp_path / "conn_err",
+        monkeypatch,
+        httpx.MockTransport(connect_error_handler),
+    )
+    conn_resp = client_conn.post(
+        "/api/rag/query",
+        json={"query": "What is the return and refund policy?"},
+    )
+    assert conn_resp.status_code == 503
+    assert conn_resp.json()["error_code"] == "LLM_UNAVAILABLE"
+    assert "internal-groq.local" not in conn_resp.text
+    assert "Errno 111" not in conn_resp.text
+
+
+@pytest.mark.parametrize(
+    ("case_name", "response_factory"),
+    [
+        (
+            "invalid_json_body",
+            lambda req: httpx.Response(
+                200,
+                content=b"{not-valid-json internal-trace-leak",
+                headers={"content-type": "application/json"},
+                request=req,
+            ),
+        ),
+        (
+            "missing_choices_key",
+            lambda req: httpx.Response(200, json={"unexpected": "payload"}, request=req),
+        ),
+        (
+            "empty_choices_list",
+            lambda req: httpx.Response(200, json={"choices": []}, request=req),
+        ),
+        (
+            "non_string_content",
+            lambda req: httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": None}}]},
+                request=req,
+            ),
+        ),
+    ],
+)
+def test_groq_malformed_json_wraps_in_llm_provider_error_and_returns_sanitized_503(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_name: str,
+    response_factory,
+):
+    placeholder_token = f"unit-test-token-{tmp_path.name}-{case_name}"
+    monkeypatch.setenv("GROQ_API_KEY", placeholder_token)
+
+    def malformed_handler(request: httpx.Request) -> httpx.Response:
+        return response_factory(request)
+
+    settings = Settings(
+        _env_file=None,
+        LLM_PROVIDER="groq",
+        DATABASE_PATH=str(tmp_path / f"groq_{case_name}_unit.db"),
+    )
+    service = LLMService(settings, http_transport=httpx.MockTransport(malformed_handler))
+    with pytest.raises(LLMProviderError) as exc_info:
+        service.generate_rag_answer("What is the return policy?", [_sample_chunk()])
+
+    assert exc_info.value.error_code == "LLM_INVALID_RESPONSE"
+    assert "internal-trace-leak" not in str(exc_info.value)
+    assert placeholder_token not in str(exc_info.value)
+
+    client, api_token = _authenticated_groq_client_with_doc(
+        tmp_path / case_name,
+        monkeypatch,
+        httpx.MockTransport(malformed_handler),
+    )
+    rag_resp = client.post(
+        "/api/rag/query",
+        json={"query": "What is the return and refund policy?"},
+    )
+    assert rag_resp.status_code == 503
+    assert rag_resp.json()["error_code"] == "LLM_INVALID_RESPONSE"
+    assert "internal-trace-leak" not in rag_resp.text
+    assert placeholder_token not in rag_resp.text
+    assert api_token not in rag_resp.text

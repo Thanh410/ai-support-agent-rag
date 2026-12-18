@@ -610,35 +610,127 @@ class LLMService:
         model: str,
         query: str,
         chunks: list[SearchChunkResult],
+        provider: str | None = None,
     ) -> str:
         context = "\n\n".join(
             f"[{c.filename} #{c.chunk_index}]:\n{c.content}" for c in chunks
         )
-        with self._build_http_client(30.0) as client:
-            resp = client.post(
-                endpoint,
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "temperature": 0.1,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are a precise customer support assistant. Answer ONLY using "
-                                "the provided sources and include inline citations like [filename #chunk_index]. "
-                                "Never invent policies or numbers."
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": f"Question: {query}\n\nSources:\n{context}",
-                        },
-                    ],
-                },
+        timeout = 30.0
+        provider_name = provider or self.provider
+        try:
+            with self._build_http_client(timeout) as client:
+                resp = client.post(
+                    endpoint,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": model,
+                        "temperature": 0.1,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": (
+                                    "You are a precise customer support assistant. Answer ONLY using "
+                                    "the provided sources and include inline citations like [filename #chunk_index]. "
+                                    "Never invent policies or numbers."
+                                ),
+                            },
+                            {
+                                "role": "user",
+                                "content": f"Question: {query}\n\nSources:\n{context}",
+                            },
+                        ],
+                    },
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                choices = payload.get("choices") if isinstance(payload, dict) else None
+                first_choice = (
+                    choices[0] if isinstance(choices, list) and choices else None
+                )
+                message_obj = (
+                    first_choice.get("message")
+                    if isinstance(first_choice, dict)
+                    else None
+                )
+                content = (
+                    message_obj.get("content")
+                    if isinstance(message_obj, dict)
+                    else None
+                )
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError(
+                        f"{provider_name} chat response missing non-empty choices[0].message.content"
+                    )
+                return content.strip()
+        except httpx.TimeoutException as exc:
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": f"{provider_name}_chat_timeout",
+                        "provider": provider_name,
+                        "endpoint": endpoint,
+                        "model": model,
+                        "timeout_seconds": timeout,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
             )
-            resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"].strip()
+            raise LLMProviderError(
+                "AI chat service timed out. Please try again shortly.",
+                error_code="LLM_TIMEOUT",
+            ) from None
+        except httpx.HTTPStatusError as exc:
+            body_preview = exc.response.text[:300] if exc.response is not None else ""
+            status_code = exc.response.status_code if exc.response is not None else None
+            logger.error(
+                json.dumps(
+                    {
+                        "event": f"{provider_name}_chat_http_error",
+                        "provider": provider_name,
+                        "endpoint": endpoint,
+                        "model": model,
+                        "status_code": status_code,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                        "response_preview": body_preview,
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "AI chat service returned an upstream error. Please try again later.",
+                error_code="LLM_UPSTREAM_ERROR",
+            ) from None
+        except httpx.RequestError as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": f"{provider_name}_chat_request_error",
+                        "provider": provider_name,
+                        "endpoint": endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "AI chat service is temporarily unreachable. Please try again later.",
+                error_code="LLM_UNAVAILABLE",
+            ) from None
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": f"{provider_name}_chat_invalid_response",
+                        "provider": provider_name,
+                        "endpoint": endpoint,
+                        "model": model,
+                        "internal_error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            )
+            raise LLMProviderError(
+                "AI chat service returned an unexpected response.",
+                error_code="LLM_INVALID_RESPONSE",
+            ) from None
 
     def _generate_openai_rag(
         self, query: str, chunks: list[SearchChunkResult]
@@ -652,6 +744,7 @@ class LLMService:
             model=self.settings.openai_model,
             query=query,
             chunks=chunks,
+            provider="openai",
         )
 
     def _generate_groq_rag(
@@ -666,6 +759,7 @@ class LLMService:
             model=self.settings.groq_model,
             query=query,
             chunks=chunks,
+            provider="groq",
         )
 
     def _generate_gemini_rag(
