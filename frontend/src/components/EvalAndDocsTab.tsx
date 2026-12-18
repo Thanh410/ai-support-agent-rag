@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   FileText,
   Loader2,
@@ -21,7 +22,11 @@ import type {
 
 interface EvalAndDocsTabProps {
   industry: IndustryId;
+  onOpenChat?: () => void;
 }
+
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTENSIONS = [".txt", ".md", ".pdf"];
 
 function GateBadge({
   status,
@@ -56,7 +61,10 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-export function EvalAndDocsTab({ industry }: EvalAndDocsTabProps) {
+export function EvalAndDocsTab({
+  industry,
+  onOpenChat,
+}: EvalAndDocsTabProps) {
   const { t } = useI18n();
 
   const [compare, setCompare] = useState<EvalCompareResponse | null>(null);
@@ -69,6 +77,8 @@ export function EvalAndDocsTab({ industry }: EvalAndDocsTabProps) {
   const [loadingDocs, setLoadingDocs] = useState(true);
   const [showAllIndustries, setShowAllIndustries] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadingFilename, setUploadingFilename] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -163,22 +173,51 @@ export function EvalAndDocsTab({ industry }: EvalAndDocsTabProps) {
   };
 
   const handleFileSelected = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || uploading) return;
     setUploadSuccess(null);
     setUploadError(null);
+
+    const lowerName = file.name.toLowerCase();
+    const hasValidExt = ALLOWED_UPLOAD_EXTENSIONS.some((ext) =>
+      lowerName.endsWith(ext)
+    );
+    if (!hasValidExt) {
+      setUploadError(t.evalDocs.uploadErrorType);
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setUploadError(t.evalDocs.uploadErrorSize);
+      return;
+    }
+
     setUploading(true);
+    setUploadingFilename(file.name);
     try {
       const res = await api.uploadDocument(file, industry);
-      setUploadSuccess(res.message);
+      setUploadSuccess(
+        t.evalDocs.uploadSuccessChunks(
+          res.document.filename,
+          res.document.chunk_count
+        )
+      );
       await loadDocuments();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
+      setUploadingFilename(null);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
     }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const droppedFile = e.dataTransfer.files?.[0];
+    void handleFileSelected(droppedFile);
   };
 
   return (
@@ -338,15 +377,12 @@ export function EvalAndDocsTab({ industry }: EvalAndDocsTabProps) {
             </button>
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".md,.txt,.pdf"
-              disabled={uploading}
-              onChange={(e) => void handleFileSelected(e.target.files?.[0])}
-              className="hidden"
-            />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+          >
             {uploading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
             ) : (
@@ -355,13 +391,94 @@ export function EvalAndDocsTab({ industry }: EvalAndDocsTabProps) {
             <span>
               {uploading ? t.evalDocs.uploadingBtn : t.evalDocs.uploadBtn}
             </span>
-          </label>
+          </button>
+        </div>
+
+        {/* Minimal Drag-and-Drop Document Upload Zone */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            if (!uploading) fileInputRef.current?.click();
+          }}
+          onKeyDown={(e) => {
+            if (!uploading && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          onDragEnter={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!uploading) setIsDragging(true);
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!uploading) setIsDragging(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsDragging(false);
+          }}
+          onDrop={handleDrop}
+          className={`mt-4 flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-dashed px-4 py-3.5 transition ${
+            isDragging
+              ? "border-blue-500 bg-blue-50/70"
+              : "border-slate-200 bg-slate-50/50 hover:border-blue-300 hover:bg-blue-50/30"
+          } ${uploading ? "pointer-events-none opacity-75" : ""}`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".md,.txt,.pdf"
+            disabled={uploading}
+            onChange={(e) => void handleFileSelected(e.target.files?.[0])}
+            className="hidden"
+          />
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-blue-600">
+              {uploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Upload className="h-4 w-4" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-medium text-slate-900">
+                {uploading && uploadingFilename
+                  ? `${t.evalDocs.uploadingBtn} ${uploadingFilename}`
+                  : isDragging
+                  ? t.evalDocs.dropzoneActive
+                  : t.evalDocs.dropzoneTitle}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                {t.evalDocs.dropzoneHint(t.header.industries[industry])}
+              </div>
+            </div>
+          </div>
+          <span className="hidden shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[10px] font-medium text-slate-600 sm:inline-flex">
+            .txt · .md · .pdf
+          </span>
         </div>
 
         {uploadSuccess && (
-          <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-            <span>{uploadSuccess}</span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>{uploadSuccess}</span>
+            </div>
+            {onOpenChat && (
+              <button
+                type="button"
+                onClick={onOpenChat}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-emerald-800"
+              >
+                <span>{t.evalDocs.uploadSuccessCta}</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            )}
           </div>
         )}
 
@@ -392,6 +509,11 @@ export function EvalAndDocsTab({ industry }: EvalAndDocsTabProps) {
                   <span className="truncate font-medium text-slate-900">
                     {doc.filename}
                   </span>
+                  {doc.is_custom && (
+                    <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 ring-1 ring-blue-200/80">
+                      {t.evalDocs.customDocBadge}
+                    </span>
+                  )}
                   {showAllIndustries && doc.industry && (
                     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                       {t.header.industries[doc.industry as IndustryId] ??

@@ -104,6 +104,7 @@ class SupportAgentService:
         active_order_id: str | None,
         reason: str,
         industry: str | None = None,
+        owner_id: str | None = None,
     ) -> tuple[str, list[Citation]]:
         """Generate a polite, concise AI draft reply with RAG policy citations for HITL review."""
         recent_context = " ".join(
@@ -117,6 +118,7 @@ class SupportAgentService:
                 query=recent_context,
                 top_k=2,
                 industry=industry,
+                owner_id=owner_id,
             )
             if not search_res.insufficient_evidence and search_res.results:
                 min_score = max(search_res.threshold * 0.75, 0.14)
@@ -337,6 +339,7 @@ class SupportAgentService:
                 active_order_id=target_order,
                 reason=reason,
                 industry=request.industry,
+                owner_id=owner_id,
             )
             handoff_ticket, esc_record = self.tools.escalate_to_human(
                 session.session_id,
@@ -387,7 +390,8 @@ class SupportAgentService:
                             query=user_text,
                             top_k=self.settings.rag_top_k,
                             industry=request.industry,
-                        )
+                        ),
+                        owner_id=owner_id,
                     )
                     tool_calls.append(rag_record)
                     if not rag_res.insufficient_evidence:
@@ -429,6 +433,7 @@ class SupportAgentService:
                     active_order_id=target_order_id,
                     reason=reason,
                     industry=request.industry,
+                    owner_id=owner_id,
                 )
                 handoff_ticket, esc_record = self.tools.escalate_to_human(
                     session.session_id,
@@ -456,7 +461,8 @@ class SupportAgentService:
                     query=user_text,
                     top_k=self.settings.rag_top_k,
                     industry=request.industry,
-                )
+                ),
+                owner_id=owner_id,
             )
             tool_calls.append(rag_record)
             insufficient_evidence = rag_res.insufficient_evidence

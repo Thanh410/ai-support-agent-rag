@@ -194,7 +194,10 @@ class ToolExecutor:
         )
 
     def search_knowledge_base(
-        self, args: SearchKnowledgeBaseArgs
+        self,
+        args: SearchKnowledgeBaseArgs,
+        *,
+        owner_id: str | None = None,
     ) -> tuple[RagQueryResponse, ToolCallRecord]:
         validated = SearchKnowledgeBaseArgs.model_validate(args.model_dump())
         started = time.perf_counter()
@@ -203,6 +206,7 @@ class ToolExecutor:
                 query=validated.query,
                 top_k=validated.top_k,
                 industry=validated.industry,
+                owner_id=owner_id,
             )
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             summary = (

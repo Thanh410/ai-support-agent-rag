@@ -194,6 +194,7 @@ class Database:
                     chunk_count INTEGER NOT NULL,
                     content_hash TEXT NOT NULL,
                     industry TEXT NOT NULL DEFAULT 'ecommerce',
+                    owner_id TEXT NOT NULL DEFAULT 'system',
                     created_at TEXT NOT NULL
                 );
 
@@ -207,6 +208,7 @@ class Database:
                     content TEXT NOT NULL,
                     embedding_json TEXT NOT NULL,
                     industry TEXT NOT NULL DEFAULT 'ecommerce',
+                    owner_id TEXT NOT NULL DEFAULT 'system',
                     created_at TEXT NOT NULL
                 );
 
@@ -350,6 +352,18 @@ class Database:
             )
             self._ensure_column(
                 conn,
+                "documents",
+                "owner_id",
+                "TEXT NOT NULL DEFAULT 'system'",
+            )
+            self._ensure_column(
+                conn,
+                "chunks",
+                "owner_id",
+                "TEXT NOT NULL DEFAULT 'system'",
+            )
+            self._ensure_column(
+                conn,
                 "handoff_tickets",
                 "ai_draft_reply",
                 "TEXT NOT NULL DEFAULT ''",
@@ -374,6 +388,12 @@ class Database:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_chunks_industry ON chunks(industry);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_documents_owner_id ON documents(owner_id);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_chunks_owner_id ON chunks(owner_id);"
             )
 
     @staticmethod
@@ -482,16 +502,20 @@ class Database:
         with self.connection() as conn:
             conn.execute("SELECT 1").fetchone()
             doc_count = conn.execute(
-                "SELECT COUNT(*) FROM documents WHERE industry = 'ecommerce'"
+                "SELECT COUNT(*) FROM documents WHERE industry = 'ecommerce' AND owner_id = 'system'"
             ).fetchone()[0]
-            total_doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-            chunk_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            total_doc_count = conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE owner_id = 'system'"
+            ).fetchone()[0]
+            chunk_count = conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE owner_id = 'system'"
+            ).fetchone()[0]
             order_count = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
             appointment_count = conn.execute("SELECT COUNT(*) FROM appointments").fetchone()[0]
             invoice_count = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
             session_count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
             ind_rows = conn.execute(
-                "SELECT industry, COUNT(*) AS cnt FROM documents GROUP BY industry"
+                "SELECT industry, COUNT(*) AS cnt FROM documents WHERE owner_id = 'system' GROUP BY industry"
             ).fetchall()
         industry_counts = {row["industry"]: int(row["cnt"]) for row in ind_rows}
         return {

@@ -31,8 +31,9 @@ from app.services.llm import (
 logger = logging.getLogger("support_agent.rag")
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".md", ".txt", ".pdf"})
-MAX_FILE_SIZE_BYTES = DEFAULT_MAX_UPLOAD_BYTES  # 10 MB
+MAX_FILE_SIZE_BYTES = DEFAULT_MAX_UPLOAD_BYTES  # 2 MB
 UPLOAD_READ_CHUNK_SIZE = 65536  # 64 KB
+SYSTEM_DOCUMENT_OWNER = "system"
 
 
 class DocumentValidationError(Exception):
@@ -232,7 +233,8 @@ class RAGService:
         seeded = 0
         with self.db.connection() as conn:
             ecom_count = conn.execute(
-                "SELECT COUNT(*) FROM documents WHERE industry = 'ecommerce'"
+                "SELECT COUNT(*) FROM documents WHERE industry = 'ecommerce' AND owner_id = ?",
+                (SYSTEM_DOCUMENT_OWNER,),
             ).fetchone()[0]
         if ecom_count == 0:
             for file_path in sorted(sample_dir.iterdir()):
@@ -246,8 +248,8 @@ class RAGService:
                 continue
             with self.db.connection() as conn:
                 ind_count = conn.execute(
-                    "SELECT COUNT(*) FROM documents WHERE industry = ?",
-                    (industry,),
+                    "SELECT COUNT(*) FROM documents WHERE industry = ? AND owner_id = ?",
+                    (industry, SYSTEM_DOCUMENT_OWNER),
                 ).fetchone()[0]
             if ind_count > 0:
                 continue
@@ -297,10 +299,12 @@ class RAGService:
         content_type: str = "application/octet-stream",
         *,
         industry: str = "ecommerce",
+        owner_id: str = SYSTEM_DOCUMENT_OWNER,
         enforce_upload_limit: bool = True,
         use_deterministic_embeddings: bool = False,
     ) -> DocumentInfo:
-        safe_filename = Path(filename).name
+        safe_filename = re.split(r"[\\/]", (filename or "").strip())[-1]
+        normalized_owner = (owner_id or SYSTEM_DOCUMENT_OWNER).strip() or SYSTEM_DOCUMENT_OWNER
         normalized_industry = (industry or "ecommerce").strip().lower()
         if normalized_industry not in {"ecommerce", "healthcare", "b2b_saas"}:
             normalized_industry = "ecommerce"
@@ -333,8 +337,8 @@ class RAGService:
             conn.execute(
                 """
                 INSERT INTO documents (
-                    id, filename, content_type, file_size, chunk_count, content_hash, industry, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, filename, content_type, file_size, chunk_count, content_hash, industry, owner_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     doc_id,
@@ -344,6 +348,7 @@ class RAGService:
                     len(chunks),
                     content_hash,
                     normalized_industry,
+                    normalized_owner,
                     now,
                 ),
             )
@@ -353,8 +358,8 @@ class RAGService:
                     """
                     INSERT INTO chunks (
                         id, doc_id, filename, chunk_index, char_start, char_end,
-                        content, embedding_json, industry, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        content, embedding_json, industry, owner_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         chunk_id,
@@ -366,6 +371,7 @@ class RAGService:
                         str(chunk["content"]),
                         json.dumps(embedding),
                         normalized_industry,
+                        normalized_owner,
                         now,
                     ),
                 )
@@ -377,30 +383,61 @@ class RAGService:
             file_size=len(raw_bytes),
             chunk_count=len(chunks),
             industry=normalized_industry,
+            is_custom=normalized_owner != SYSTEM_DOCUMENT_OWNER,
             created_at=now,
         )
 
-    def list_documents(self, *, industry: str | None = None) -> DocumentListResponse:
+    def list_documents(
+        self,
+        *,
+        industry: str | None = None,
+        owner_id: str | None = None,
+    ) -> DocumentListResponse:
         normalized = (industry or "ecommerce").strip().lower()
+        scoped_owner = owner_id.strip() if owner_id and owner_id.strip() else None
         with self.db.connection() as conn:
             if normalized == "all":
-                rows = conn.execute(
-                    """
-                    SELECT id, filename, content_type, file_size, chunk_count, industry, created_at
-                    FROM documents
-                    ORDER BY created_at DESC, filename ASC
-                    """
-                ).fetchall()
+                if scoped_owner and scoped_owner != SYSTEM_DOCUMENT_OWNER:
+                    rows = conn.execute(
+                        """
+                        SELECT id, filename, content_type, file_size, chunk_count, industry, owner_id, created_at
+                        FROM documents
+                        WHERE owner_id IN (?, ?)
+                        ORDER BY created_at DESC, filename ASC
+                        """,
+                        (SYSTEM_DOCUMENT_OWNER, scoped_owner),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT id, filename, content_type, file_size, chunk_count, industry, owner_id, created_at
+                        FROM documents
+                        WHERE owner_id = ?
+                        ORDER BY created_at DESC, filename ASC
+                        """,
+                        (SYSTEM_DOCUMENT_OWNER,),
+                    ).fetchall()
             else:
-                rows = conn.execute(
-                    """
-                    SELECT id, filename, content_type, file_size, chunk_count, industry, created_at
-                    FROM documents
-                    WHERE industry = ?
-                    ORDER BY created_at DESC, filename ASC
-                    """,
-                    (normalized,),
-                ).fetchall()
+                if scoped_owner and scoped_owner != SYSTEM_DOCUMENT_OWNER:
+                    rows = conn.execute(
+                        """
+                        SELECT id, filename, content_type, file_size, chunk_count, industry, owner_id, created_at
+                        FROM documents
+                        WHERE industry = ? AND owner_id IN (?, ?)
+                        ORDER BY created_at DESC, filename ASC
+                        """,
+                        (normalized, SYSTEM_DOCUMENT_OWNER, scoped_owner),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT id, filename, content_type, file_size, chunk_count, industry, owner_id, created_at
+                        FROM documents
+                        WHERE industry = ? AND owner_id = ?
+                        ORDER BY created_at DESC, filename ASC
+                        """,
+                        (normalized, SYSTEM_DOCUMENT_OWNER),
+                    ).fetchall()
 
         docs = [
             DocumentInfo(
@@ -410,6 +447,7 @@ class RAGService:
                 file_size=r["file_size"],
                 chunk_count=r["chunk_count"],
                 industry=r["industry"],
+                is_custom=r["owner_id"] != SYSTEM_DOCUMENT_OWNER,
                 created_at=r["created_at"],
             )
             for r in rows
@@ -426,29 +464,53 @@ class RAGService:
         top_k: int | None = None,
         *,
         industry: str | None = None,
+        owner_id: str | None = None,
     ) -> SearchResponse:
         k = top_k or self.settings.rag_top_k
         threshold = self.settings.rag_similarity_threshold
         query_vec = self.llm.embed_text(query)
         normalized_ind = (industry or "").strip().lower()
+        scoped_owner = owner_id.strip() if owner_id and owner_id.strip() else None
 
         with self.db.connection() as conn:
             if normalized_ind and normalized_ind != "all":
-                rows = conn.execute(
-                    """
-                    SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
-                    FROM chunks
-                    WHERE industry = ?
-                    """,
-                    (normalized_ind,),
-                ).fetchall()
+                if scoped_owner and scoped_owner != SYSTEM_DOCUMENT_OWNER:
+                    rows = conn.execute(
+                        """
+                        SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
+                        FROM chunks
+                        WHERE industry = ? AND owner_id IN (?, ?)
+                        """,
+                        (normalized_ind, SYSTEM_DOCUMENT_OWNER, scoped_owner),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
+                        FROM chunks
+                        WHERE industry = ? AND owner_id = ?
+                        """,
+                        (normalized_ind, SYSTEM_DOCUMENT_OWNER),
+                    ).fetchall()
             else:
-                rows = conn.execute(
-                    """
-                    SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
-                    FROM chunks
-                    """
-                ).fetchall()
+                if scoped_owner and scoped_owner != SYSTEM_DOCUMENT_OWNER:
+                    rows = conn.execute(
+                        """
+                        SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
+                        FROM chunks
+                        WHERE owner_id IN (?, ?)
+                        """,
+                        (SYSTEM_DOCUMENT_OWNER, scoped_owner),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT doc_id, filename, chunk_index, char_start, char_end, content, embedding_json
+                        FROM chunks
+                        WHERE owner_id = ?
+                        """,
+                        (SYSTEM_DOCUMENT_OWNER,),
+                    ).fetchall()
 
         scored: list[SearchChunkResult] = []
         for row in rows:
@@ -486,8 +548,11 @@ class RAGService:
         top_k: int | None = None,
         *,
         industry: str | None = None,
+        owner_id: str | None = None,
     ) -> RagQueryResponse:
-        search_res = self.search(query=query, top_k=top_k, industry=industry)
+        search_res = self.search(
+            query=query, top_k=top_k, industry=industry, owner_id=owner_id
+        )
         top_score = search_res.results[0].score if search_res.results else 0.0
 
         if search_res.insufficient_evidence:

@@ -119,6 +119,7 @@ export interface DocumentInfo {
   file_size: number;
   chunk_count: number;
   industry?: string;
+  is_custom?: boolean;
   created_at: string;
 }
 

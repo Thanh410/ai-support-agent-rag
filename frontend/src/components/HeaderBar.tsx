@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpenCheck, Inbox, MessageSquare } from "lucide-react";
+import { BookOpenCheck, Inbox, MessageCircle, MessageSquare } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { IndustryId } from "@/types/api";
 
@@ -11,6 +11,8 @@ interface HeaderBarProps {
   onTabChange: (tab: ActiveTab) => void;
   xrayEnabled: boolean;
   onXrayToggle: (enabled: boolean) => void;
+  widgetEnabled: boolean;
+  onWidgetToggle: (enabled: boolean) => void;
   industry: IndustryId;
   onIndustryChange: (industry: IndustryId) => void;
   pendingHandoffCount: number;
@@ -55,6 +57,8 @@ export function HeaderBar({
   onTabChange,
   xrayEnabled,
   onXrayToggle,
+  widgetEnabled,
+  onWidgetToggle,
   industry,
   onIndustryChange,
   pendingHandoffCount,
@@ -144,8 +148,26 @@ export function HeaderBar({
           })}
         </nav>
 
-        {/* Right: X-Ray Switch + EN | VI Language Switch */}
-        <div className="flex items-center gap-3">
+        {/* Right: Widget Preview + X-Ray Switch + EN | VI Language Switch */}
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            aria-pressed={widgetEnabled}
+            onClick={() => onWidgetToggle(!widgetEnabled)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              widgetEnabled
+                ? "border-blue-200 bg-blue-50 text-blue-700"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+            }`}
+          >
+            <MessageCircle
+              className={`h-3.5 w-3.5 ${
+                widgetEnabled ? "text-blue-600" : "text-slate-400"
+              }`}
+            />
+            <span>{t.header.widgetLabel}</span>
+          </button>
+
           <button
             type="button"
             role="switch"

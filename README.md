@@ -1,35 +1,64 @@
-# AI Customer Support Agent & RAG Knowledge Base
+# Support Copilot — AI Customer Support Agent & RAG Knowledge Base
 
-Production-ready full-stack portfolio project combining **Project 1 (AI Document Assistant - RAG)** and **Project 2 (AI Customer Support Agent)** into a single cohesive platform built with **Python 3.11 + FastAPI**, **SQLite**, **Next.js App Router + TypeScript + Tailwind CSS**, and **Docker Compose**.
+Production-ready full-stack **Minimalist SaaS Support Copilot** combining an **AI Document Assistant (RAG Knowledge Base)**, **Multi-Industry Customer Support Agent**, **Human-in-the-Loop Support Inbox**, and **Eval & Cost Observatory** — built with **Python 3.11 + FastAPI**, **SQLite (WAL)**, **Next.js App Router + TypeScript + Tailwind CSS**, and **Docker Compose**.
 
-> **Tóm tắt tiếng Việt:** Hệ thống trợ lý CSKH thông minh kết hợp kho tri thức **RAG** (upload `.md`/`.txt`/`.pdf`, tách đoạn có overlap, tạo vector embedding, tìm kiếm ngữ nghĩa, trích dẫn nguồn kiểm chứng được và từ chối khi thiếu bằng chứng) cùng **AI Customer Support Agent** (gọi tool theo schema Pydantic để tra cứu đơn hàng, xử lý timeout/lỗi an toàn, lưu lịch sử hội thoại cô lập theo session, tự động chuyển nhân viên **Human Handoff** kèm ticket/lý do/tóm tắt và ghi log có cấu trúc theo `request_id`/`session_id`). Mặc định chạy hoàn toàn offline ở chế độ `LLM_PROVIDER=mock` (không cần API key), hỗ trợ chuyển đổi sang Local AI (`ollama`) hoặc cloud (`openai`, `gemini`).
+> **Tóm tắt tiếng Việt:** Nền tảng **Minimalist SaaS Support Copilot** (bật tắt song ngữ EN/VI) hỗ trợ **3 ngành hàng** (*E-Commerce*, *Healthcare*, *B2B SaaS*), kết hợp kho tri thức **RAG** (kéo-thả tải lên `.txt`/`.md`/`.pdf` tối đa 2 MB, tách đoạn có overlap, cô lập hoàn toàn theo `owner_id` để chống rò dữ liệu cross-principal), **AI Support Agent** (gọi tool theo schema Pydantic, **Guided 3-Step Flow**, **X-Ray Live Execution Trace**, **Website Widget Preview**), **Support Inbox (HITL)** (bản nháp AI Draft Reply kèm trích dẫn nguồn, bấm `Approve & Send` đẩy trực tiếp phản hồi nhân viên vào chat), và **Eval & Cost Observatory** (so sánh Prompt v1 vs v2, mô phỏng chặn regression gate, tính chi phí/1K chat). Đạt **62/62 automated pytest tests** và **100% RAG Eval Gate** hoàn toàn offline ở chế độ `LLM_PROVIDER=mock`, hỗ trợ chuyển đổi mượt sang Local AI (`ollama`) hoặc cloud (`openai`, `gemini`).
+
+---
+
+## UI Screenshots (Minimalist SaaS Copilot)
+
+### 1. Support Chat, Guided 3-Step Flow & Grounded Citations
+Clean light-mode chat canvas with interactive **Try 3-Step Flow** guide, industry switcher (*E-Commerce / Healthcare / B2B SaaS*), real-time record lookup + cited RAG policy grounding, **X-Ray** execution trace toggle, and floating **Website Widget Preview** toggle.
+
+![Support Copilot Minimalist Chat](docs/screenshots/chat-minimal.png)
+
+### 2. Support Inbox (Human-in-the-Loop Escalation Queue)
+Escalated conversations automatically generate an editable **AI Draft Reply** grounded in cited RAG policies. Support specialists review the conversation stream, inspect cited sources, and click **Approve & Send** (atomically pushing a `human_agent` reply into the customer session) or **Resolve**.
+
+![Support Inbox HITL Queue](docs/screenshots/support-inbox.png)
+
+### 3. Eval & Cost Observatory + Principal-Isolated Knowledge Base Upload
+Side-by-side **Prompt v1 vs v2** latency, cost per 1K chats (`$0.0911` GPT-4o-mini reference · `$0.00` Local Ollama), one-click **Simulate Bad Prompt** regression gate blocker, and a drag-and-drop **Knowledge Base** uploader (`.txt`, `.md`, `.pdf`, max 2 MB) scoped to the active industry and isolated to the caller's HMAC session.
+
+![Eval and Docs Observatory](docs/screenshots/eval-and-docs.png)
 
 ---
 
 ## Key Capabilities
 
-### 1. AI Document Assistant (RAG Knowledge Base)
-- **Document Ingestion (`POST /api/documents/upload`)**: Supports `.md`, `.txt`, and `.pdf` (via `pypdf`), with strict HTTP 400 validation for empty files, unsupported extensions, binary garbage, and corrupt/blank PDFs, plus streaming 64 KB chunk-bounded reads and early `Content-Length` checks returning **HTTP 413 Payload Too Large** above `MAX_UPLOAD_BYTES` (default `10 MB`).
-- **Overlapping Chunking & Vector Indexing**: Splits documents into overlapping chunks tracking exact `doc_id`, `filename`, `chunk_index`, `char_start`, and `char_end`.
-- **Multi-mode Embeddings & Chat (`LLM_PROVIDER=mock|ollama|openai|gemini`)**:
-  - `mock` (default): Deterministic 512-dim normalized dense vectors (signed feature hashing of canonicalized unigrams, bigrams, and character 4-grams) + cosine similarity — 100% reproducible offline without API keys.
-  - `ollama` (Local AI): Runs 100% locally via Ollama (`POST /api/chat` with `llama3.2` + `POST /api/embeddings` with `nomic-embed-text`), with strict HTTP timeouts and sanitized error handling so internal endpoints never leak to clients.
-  - `openai` / `gemini`: Switches seamlessly to OpenAI or Google Gemini embeddings and chat completion APIs via `.env`.
-- **Verifiable Citations & Grounded Refusal**: Every answer cites `[filename #chunk_index]` with similarity score and exact excerpt. Queries below `RAG_SIMILARITY_THRESHOLD` return `insufficient_evidence: true` without hallucinating.
-- **Reproducible RAG Evaluation (`backend/eval/`)**: 15-case benchmark measuring **Recall@3**, **Citation Accuracy** (verified strictly against cited chunks without counting answer text), and **Out-of-scope Refusal Rate** with automated regression gates (`>= 90%` each, non-zero exit on failure), exposed both as Markdown/JSON reports and live in the UI via `GET /api/eval/report`.
+### 1. Minimalist SaaS Copilot UX (EN / VI)
+- **3 Industry Verticals Out of the Box**:
+  - **E-Commerce** (`ORD-1001`..`ORD-1005` + shipping, return/refund, warranty, payment policies)
+  - **Healthcare** (`APT-2001`..`APT-2002` + NovaCare Clinic appointment, co-pay, telehealth & HIPAA policy)
+  - **B2B SaaS** (`INV-3001`..`INV-3002` + NovaCloud Enterprise SLA, service credits, seat proration & Net-30 policy)
+- **Guided 3-Step Flow (`Try 3-Step Flow`)**: Compact interactive strip at the top of Chat guiding evaluators through: (1) Ask refund/complaint → (2) Open `Inbox` & click `Approve & Send` → (3) Toggle `X-Ray` to inspect HMAC auth, tool latency, RAG scores, and guardrails.
+- **Website Widget Preview (`Widget`)**: One-click floating bottom-right embeddable chat launcher + popup calling the exact same authenticated session API so business stakeholders can preview embedding on their website.
+- **X-Ray Live Execution Trace (`X-Ray`)**: Toggleable right-hand inspector showing HMAC-SHA256 verification, Pydantic tool arguments & latency, cosine similarity bars against the `0.22` threshold, and guardrail status.
 
-### 2. AI Customer Support Agent
-- **Server-Issued HMAC-SHA256 Signed Bearer Token & Principal Isolation**:
-  - Clients obtain a signed principal token from public `POST /api/auth/session` (returning `{ token, principal_id, expires_at }`, signed with HMAC-SHA256 using `AUTH_SIGNING_SECRET` and verified via constant-time `hmac.compare_digest` + `exp` check). `GET /health` and `POST /api/auth/session` remain public; all protected `/api/*` endpoints require `Authorization: Bearer <token>` and return **HTTP 401** on missing, malformed, tampered, or expired tokens.
-  - `DEMO_MODE=true` provides a local demo signing secret, while `DEMO_MODE=false` fails closed at startup if `AUTH_SIGNING_SECRET` is missing, shorter than 32 characters, or set to the default demo secret.
-  - Session & log endpoints (`/api/chat`, `/api/sessions`, `/api/sessions/{session_id}`, `/api/sessions/{session_id}/logs`, `/api/logs`) derive `owner_id` strictly from the verified token `sub` claim (ignoring any client-supplied headers such as `X-Client-Id`); cross-principal reads or writes return HTTP 403.
-- **Pydantic-Schema Tool Calling & Safe Error Sanitization**:
-  - `lookup_order(order_id)` — queries parameterized SQLite orders (`ORD-1001`..`ORD-1005`), handles `ORDER_NOT_FOUND`, and isolates `TOOL_TIMEOUT` / `TOOL_ERROR` (with both deterministic demo IDs `ORD-TIMEOUT`, `ORD-ERROR` and injectable hooks for unit tests).
-  - `search_knowledge_base(query, top_k)` — grounded policy Q&A with verifiable citations.
-  - `escalate_to_human(reason, summary, priority)` — creates a persisted `HND-XXXXXX` handoff ticket.
-  - Client responses expose only sanitized `error_code` + `public_message`; raw `internal_error` details are written exclusively to structured server-side JSON logs.
-- **Multi-turn Session Persistence & Isolation**: Persists messages and `active_order_id` per `session_id` and `owner_id` in SQLite; follow-up questions resolve within the active session with strict isolation across concurrent sessions and clients.
-- **Human Handoff & Structured Telemetry**: Automatically escalates explicit human requests, sensitive fraud/dispute complaints, and unrecoverable tool failures. Every turn logs `request_id`, `session_id`, `tool_calls`, latency, error codes, and handoff state to SQLite and structured JSON logs.
+### 2. AI Document Assistant (RAG Knowledge Base)
+- **Drag-and-Drop Document Upload (`POST /api/documents/upload`)**: Supports `.txt`, `.md`, and `.pdf` (via `pypdf`) with strict HTTP 400 validation (empty files, unsupported extensions, binary NUL payloads, invalid UTF-8, corrupt/blank PDFs), cross-platform filename sanitization, and streaming 64 KB chunk-bounded reads + early `Content-Length` enforcement returning **HTTP 413 Payload Too Large** above `MAX_UPLOAD_BYTES` (default **2 MB**).
+- **Strict Principal Isolation (`owner_id`)**: Uploaded documents and chunks are tagged with the verified HMAC token `sub` (`owner_id`) and scoped to the selected `industry`. Seeded sample policies remain shared (`owner_id = 'system'`), while custom uploads are strictly invisible across principals across `/api/documents`, `/api/documents/search`, `/api/rag/query`, `/api/chat`, handoff draft citations, and public `/health`.
+- **Overlapping Chunking & Multi-Provider Embeddings (`LLM_PROVIDER=mock|ollama|openai|gemini`)**:
+  - `mock` (default): Deterministic 512-dim normalized dense vectors + cosine similarity — 100% reproducible offline without API keys.
+  - `ollama` (Local AI): 100% private local inference (`llama3.2` + `nomic-embed-text` or local embeddings fallback), supporting Bearer auth proxy headers (`OLLAMA_API_KEY`).
+  - `openai` / `gemini`: Cloud chat + embeddings via `.env`.
+- **Verifiable Citations & Grounded Refusal**: Every answer cites `[filename #chunk_index]` with similarity score and exact excerpt. Queries below `RAG_SIMILARITY_THRESHOLD` (`0.22`) safely return `insufficient_evidence: true`.
+
+### 3. Human-in-the-Loop Support Inbox & Agent Orchestration
+- **Server-Issued HMAC-SHA256 Signed Bearer Auth**:
+  - Public `POST /api/auth/session` issues signed `{ token, principal_id, expires_at }` tokens verified via constant-time `hmac.compare_digest` + `exp` check.
+  - `DEMO_MODE=false` fails closed at startup if `AUTH_SIGNING_SECRET` is missing, `< 32` characters, or equal to the demo default.
+  - All protected `/api/*` routes derive `owner_id` strictly from the verified token `sub` claim (ignoring spoofed headers such as `X-Client-Id`); cross-principal access returns HTTP 403.
+- **Pydantic-Schema Tool Calling & Error Sanitization**:
+  - `lookup_order(order_id)` — looks up orders (`ORD-*`), appointments (`APT-*`), and invoices (`INV-*`), handles `ORDER_NOT_FOUND`, and isolates `TOOL_TIMEOUT` / `TOOL_ERROR` (`ORD-TIMEOUT`, `ORD-ERROR`) without leaking internal errors.
+  - `search_knowledge_base(query, top_k, industry)` — principal- and industry-scoped RAG Q&A.
+  - `escalate_to_human(reason, summary, priority)` — creates a persisted `HND-XXXXXX` handoff ticket with an auto-generated **AI Draft Reply** and policy `draft_citations`.
+- **Atomic HITL Resolution (`GET /api/handoffs`, `POST /api/handoffs/{id}/approve`, `POST /api/handoffs/{id}/resolve`)**: Approving a ticket atomically transitions `open`/`pending` → `resolved` (returning `409 Conflict` on duplicate/concurrent retries) and appends the specialist's `human_agent` reply directly into the customer's chat timeline.
+
+### 4. Eval & Cost Observatory (`backend/eval/`)
+- **15-Case Automated Benchmark (`eval/run_rag_eval.py`)**: Measures **Recall@3**, **Citation Accuracy** (verified strictly on cited chunks), **Out-of-scope Refusal Rate**, **Avg Latency**, **Avg Tokens / Request**, and **Estimated Cost / 1K Chats** with automated `>= 90%` regression gates.
+- **Prompt Versioning & Regression Simulation (`GET /api/eval/compare`, `POST /api/eval/simulate`)**: Compares `v1_baseline` (`BLOCKED`) vs `v2_strict_grounded` (`PASS`, 55%+ token/cost reduction) and lets evaluators trigger `v2_broken` live to observe the regression gate blocking deployment.
 
 ---
 
@@ -37,30 +66,32 @@ Production-ready full-stack portfolio project combining **Project 1 (AI Document
 
 ```mermaid
 flowchart TB
-    User["User Browser (Next.js Blueprint Console :3000)"]
+    User["User Browser (Next.js Minimalist Copilot :3000)"]
 
     subgraph Frontend["Frontend (Next.js App Router + Tailwind CSS)"]
-        ChatUI["Support Chat Tab<br/>Multi-session, Tool Traces, Citations, Handoff Card"]
-        KBUI["Knowledge Base Tab<br/>Upload .md/.txt/.pdf & Semantic Search Tester"]
-        EvalUI["Logs & RAG Eval Tab<br/>Telemetry Logs & Recall@3 Dashboard"]
+        ChatUI["Support Chat Tab<br/>3-Step Guided Flow, Citations, X-Ray Trace"]
+        InboxUI["Support Inbox Tab (HITL)<br/>AI Draft Reply, Approve & Send, Resolve"]
+        EvalUI["Eval & Docs Tab<br/>Prompt v1 vs v2 Observatory & Drag-Drop Upload"]
+        WidgetUI["Website Widget Preview<br/>Floating Launcher + Live Session Popup"]
     end
 
     subgraph Backend["Backend (FastAPI :8000)"]
-        API["FastAPI REST Layer<br/>/health, /api/auth/session, /api/chat, /api/documents/*, /api/sessions/*, /api/logs, /api/eval/report"]
-        Agent["SupportAgentService<br/>Intent Routing, Context Resolution, Handoff Policy"]
+        API["FastAPI REST Layer (HMAC-SHA256 Bearer Auth)<br/>/health, /api/auth/session, /api/chat, /api/handoffs/*, /api/documents/*, /api/eval/*"]
+        Agent["SupportAgentService<br/>Intent Routing, Multi-Industry Context, HITL Drafts"]
         Tools["ToolExecutor (Pydantic Schemas)<br/>lookup_order | search_knowledge_base | escalate_to_human"]
-        RAG["RAGService<br/>Validation, Overlapping Chunker, Cosine Search, Citations"]
+        RAG["RAGService (owner_id & industry scoped)<br/>2 MB Upload Validation, Chunker, Cosine Search"]
         LLM["LLMService<br/>LLM_PROVIDER = mock | ollama | openai | gemini"]
-        Sess["SessionService<br/>Sessions, Messages, Handoff Tickets, Request Logs"]
+        Sess["SessionService<br/>Principal-Isolated Sessions, Handoff Tickets, Logs"]
     end
 
-    DB[("SQLite (WAL, Parameterized)<br/>documents, chunks, orders, sessions, messages, handoff_tickets, request_logs")]
-    Eval["RAG Eval Harness<br/>eval_dataset.json -> eval_report.json / EVAL_REPORT.md"]
+    DB[("SQLite (WAL, Parameterized)<br/>documents, chunks, orders, appointments, invoices, sessions, messages, handoff_tickets, request_logs")]
+    Eval["RAG Eval & Cost Observatory<br/>eval_dataset.json -> eval_report.json / EVAL_REPORT.md"]
 
     User --> Frontend
     ChatUI --> API
-    KBUI --> API
+    InboxUI --> API
     EvalUI --> API
+    WidgetUI --> API
     API --> Agent
     API --> RAG
     API --> Sess
@@ -73,41 +104,6 @@ flowchart TB
     RAG --> DB
     Sess --> DB
     Eval --> RAG
-```
-
----
-
-## Agent & Data Workflow
-
-```mermaid
-sequenceDiagram
-    participant U as Customer
-    participant API as FastAPI /api/chat
-    participant A as SupportAgentService
-    participant T as ToolExecutor (Pydantic)
-    participant DB as SQLite / RAG Index
-
-    U->>API: POST /api/chat {session_id?, message}
-    API->>A: Load/create session + active_order_id + history
-    alt Explicit human request or sensitive dispute
-        A->>T: escalate_to_human(reason, summary, priority)
-        T->>DB: INSERT handoff_tickets (HND-XXXXXX)
-    else Order ID or multi-turn order follow-up
-        A->>T: lookup_order(order_id) [timeout-guarded]
-        T->>DB: Parameterized SELECT orders
-        alt TOOL_TIMEOUT or TOOL_ERROR
-            A->>T: escalate_to_human(reason, summary)
-            T->>DB: INSERT handoff_tickets
-        else Valid Order + Policy question
-            A->>T: search_knowledge_base(query)
-            T->>DB: Cosine similarity over chunks
-        end
-    else Policy / General Support Q&A
-        A->>T: search_knowledge_base(query)
-        T->>DB: Cosine similarity vs RAG_SIMILARITY_THRESHOLD
-    end
-    A->>DB: Save assistant message + structured request_logs
-    A-->>U: ChatResponse {request_id, reply, citations, tool_calls, handoff, insufficient_evidence}
 ```
 
 ---
@@ -125,7 +121,7 @@ docker compose up --build
 - **Backend API & Swagger Docs:** `http://localhost:8000/docs`
 - **Health Check:** `http://localhost:8000/health`
 
-Docker Compose automatically checks backend `/health` before starting the frontend (`depends_on: condition: service_healthy`).
+Docker Compose waits for backend `/health` before starting the frontend (`depends_on: condition: service_healthy`).
 
 ### Option 2: Local Development
 
@@ -151,10 +147,10 @@ npm run dev
 
 ### Option 3: Local AI with Ollama (`LLM_PROVIDER=ollama`)
 
-Run completely private, zero-cost local inference and embeddings with [Ollama](https://ollama.com):
+Run completely private, `$0.00` local inference and embeddings with [Ollama](https://ollama.com):
 
 ```bash
-# 1. Pull the default chat & embedding models
+# 1. Pull chat & embedding models
 ollama pull llama3.2
 ollama pull nomic-embed-text
 
@@ -166,43 +162,44 @@ OLLAMA_EMBEDDING_MODEL=nomic-embed-text
 OLLAMA_TIMEOUT_SECONDS=15.0
 ```
 
-Then start the backend & frontend normally. Note: when switching embedding providers on an existing SQLite database, clear `backend/data/support_agent.db` so documents are re-indexed with matching vector dimensions.
-
 ---
 
 ## Testing & RAG Evaluation
 
-### Run Automated Backend Test Suite (`pytest` via `.venv`)
+### Automated Backend Test Suite (`62 passed` via `.venv`)
 ```powershell
 # From repository root (Windows PowerShell):
-.\backend\.venv\Scripts\pytest -v
-
-# Or from backend/:
-cd backend
-.\.venv\Scripts\pytest -v
+.\backend\.venv\Scripts\pytest.exe -v
 ```
 
-### Run RAG Evaluation Benchmark (via `.venv`)
+Covers:
+- Document upload (`.txt`, `.md`, `.pdf`), 2 MB streaming size limit (`413`), malformed/binary/corrupt PDF validation (`400`), industry scoping, and strict cross-principal `owner_id` isolation
+- HMAC-SHA256 Bearer auth, tampered/expired tokens (`401`), `DEMO_MODE=false` fail-closed startup, and cross-principal session/log/handoff isolation (`403`)
+- Multi-industry lookups (`E-Commerce`, `Healthcare`, `B2B SaaS`), tool timeouts/errors & zero secret leakage
+- Support Inbox HITL drafts, atomic `Approve & Send` concurrency guard (`409` on retry), and `Resolve`
+- Prompt v1 vs v2 Eval & Cost Observatory + `v2_broken` regression gate blocking
+- Ollama local provider, Bearer auth headers, and local embedding fallback
+
+### RAG Evaluation Benchmark (via `.venv`)
 ```powershell
 cd backend
-.\.venv\Scripts\python eval/run_rag_eval.py
+.\.venv\Scripts\python.exe eval/run_rag_eval.py
 ```
 
-This indexes `backend/sample_data/` (`shipping_policy.md`, `return_refund_policy.md`, `warranty_policy.md`, `payment_account_faq.md`) into an isolated temporary SQLite DB, evaluates all 15 questions in `backend/eval/eval_dataset.json` (verifying `citation_accuracy` keywords strictly on cited chunks and enforcing regression thresholds `MIN_RECALL_AT_K = 0.9`, `MIN_CITATION_ACCURACY = 0.9`, `MIN_REFUSAL_RATE = 0.9`), and regenerates `backend/eval/eval_report.json` and `backend/eval/EVAL_REPORT.md`. The runner exits with code `1` if any regression gate fails.
-
-### Actual Evaluation Results (`LLM_PROVIDER=mock`, `threshold=0.22`, `top_k=3`)
+#### Actual Evaluation Results (`LLM_PROVIDER=mock`, `prompt=v2_strict_grounded`, `threshold=0.22`, `top_k=3`)
 
 | Metric | Result | Min Threshold | Gate Status | Details |
 | --- | --- | --- | --- | --- |
 | **Total Evaluation Cases** | **15** | — | **INFO** | 12 in-scope + 3 out-of-scope |
 | **Recall@3** | **100.0%** | `>= 90.0%` | **PASS** | All 12 in-scope queries retrieved the expected policy document in top-3 |
-| **Citation Accuracy** | **100.0%** | `>= 90.0%` | **PASS** | Top citation matched expected source & expected keywords strictly within cited chunks |
+| **Citation Accuracy** | **100.0%** | `>= 90.0%` | **PASS** | Top citation matched expected source & keywords strictly within cited chunks |
 | **Out-of-scope Refusal Rate** | **100.0%** | `>= 90.0%` | **PASS** | All 3 out-of-scope queries returned `insufficient_evidence: true` with 0 fabricated citations |
 | **Avg Top Score (In-Scope)** | `0.3791` | `>= 0.22` | **INFO** | Strong retrieval separation above `0.22` |
 | **Avg Top Score (Out-of-Scope)** | `0.1258` | `< 0.22` | **INFO** | Cleanly below refusal threshold `0.22` |
+| **Est. Cost / 1K Chats** | `$0.0911` | — | **INFO** | GPT-4o-mini reference (`337 tok/req`) · **`$0.00` on Local Ollama** |
 | **Overall Regression Gate** | **PASS** | All >= 90% | **PASS** | Zero failed cases (`eval_report.json` & `EVAL_REPORT.md` up to date) |
 
-Full per-case breakdown and edge-case notes are stored in [backend/eval/EVAL_REPORT.md](backend/eval/EVAL_REPORT.md).
+Full per-case breakdown is stored in [backend/eval/EVAL_REPORT.md](backend/eval/EVAL_REPORT.md).
 
 ### Frontend Verification
 ```bash
@@ -220,17 +217,18 @@ See `.env.example` for all supported variables:
 | Variable | Default | Description |
 | --- | --- | --- |
 | `DEMO_MODE` | `true` | Uses local demo signing secret when `true`; fails closed if `false` and `AUTH_SIGNING_SECRET` is missing, `< 32` chars, or equal to the default demo secret |
-| `AUTH_SIGNING_SECRET` | `dev-demo-hmac-signing-secret-change-me` | Server-side HMAC-SHA256 secret used to sign and verify `Authorization: Bearer <token>` principal tokens issued by `POST /api/auth/session` |
+| `AUTH_SIGNING_SECRET` | `dev-demo-hmac-signing-secret-change-me` | Server-side HMAC-SHA256 secret signing `Authorization: Bearer <token>` principal tokens from `POST /api/auth/session` |
 | `AUTH_TOKEN_TTL_SECONDS` | `86400` | Lifetime in seconds (default 24h) for server-issued principal session tokens |
-| `MAX_UPLOAD_BYTES` | `10485760` | Maximum upload payload size in bytes (10 MB default; enforced via early `Content-Length` + 64 KB streaming chunks, HTTP 413 on overflow) |
+| `MAX_UPLOAD_BYTES` | `2097152` | Maximum upload payload size in bytes (2 MB default; enforced via early `Content-Length` + 64 KB streaming chunks, HTTP 413 on overflow) |
 | `LLM_PROVIDER` | `mock` | `mock` (offline deterministic), `ollama` (local AI), `openai`, or `gemini` |
 | `OPENAI_API_KEY` | `""` | Required only when `LLM_PROVIDER=openai` |
 | `GEMINI_API_KEY` | `""` | Required only when `LLM_PROVIDER=gemini` |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama server base URL (used when `LLM_PROVIDER=ollama`) |
+| `OLLAMA_API_KEY` | `""` | Optional Bearer token for authenticated Ollama reverse proxies |
 | `OLLAMA_MODEL` | `llama3.2` | Ollama chat model for grounded RAG synthesis |
-| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | Ollama embedding model for vector indexing & search |
+| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | Ollama embedding model (or `local` for offline deterministic embeddings) |
 | `OLLAMA_TIMEOUT_SECONDS` | `15.0` | HTTP timeout budget in seconds for Ollama API requests |
 | `DATABASE_PATH` | `./data/support_agent.db` | SQLite database file path |
 | `RAG_SIMILARITY_THRESHOLD` | `0.22` | Minimum top cosine similarity score before returning `insufficient_evidence` |
 | `TOOL_TIMEOUT_SECONDS` | `3.0` | Timeout budget for `lookup_order` tool execution |
-| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Backend base URL used by the Next.js frontend (auto-acquires and refreshes server-issued Bearer tokens via `POST /api/auth/session`) |
+| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Backend base URL used by the Next.js frontend |

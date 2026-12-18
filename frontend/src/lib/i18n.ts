@@ -31,10 +31,17 @@ interface Translations {
     tabInbox: string;
     tabEvalDocs: string;
     xrayLabel: string;
+    widgetLabel: string;
   };
   chat: {
     newChatBtn: string;
     activeRefPrefix: string;
+    guidedFlowBtn: string;
+    guidedFlowStep1: string;
+    guidedFlowStep2: string;
+    guidedFlowStep3: string;
+    guidedFlowDismiss: string;
+    guidedFlowPromptByIndustry: Record<IndustryId, string>;
     emptyTitle: string;
     emptySubtitle: string;
     humanAgentLabel: string;
@@ -122,11 +129,30 @@ interface Translations {
     docsTitle: string;
     uploadBtn: string;
     uploadingBtn: string;
+    dropzoneTitle: string;
+    dropzoneActive: string;
+    dropzoneHint: (industryLabel: string) => string;
+    uploadSuccessChunks: (filename: string, chunks: number) => string;
+    uploadSuccessCta: string;
+    uploadErrorType: string;
+    uploadErrorSize: string;
+    customDocBadge: string;
     scopeIndustry: (label: string) => string;
     scopeAll: string;
     chunksUnit: string;
     loadingDocs: string;
     noDocs: string;
+  };
+  widget: {
+    previewTag: string;
+    onlineLabel: string;
+    greeting: string;
+    inputPlaceholder: string;
+    footerNote: string;
+    launcherAria: string;
+    openWidgetLabel: string;
+    minimizeAria: string;
+    closePreviewAria: string;
   };
 }
 
@@ -143,10 +169,24 @@ const EN_TRANSLATIONS: Translations = {
     tabInbox: "Inbox",
     tabEvalDocs: "Eval & Docs",
     xrayLabel: "X-Ray",
+    widgetLabel: "Widget",
   },
   chat: {
     newChatBtn: "New chat",
     activeRefPrefix: "Ref",
+    guidedFlowBtn: "Try 3-Step Flow",
+    guidedFlowStep1: "Ask refund / complaint",
+    guidedFlowStep2: "Open Inbox → Approve & Send",
+    guidedFlowStep3: "Toggle X-Ray trace",
+    guidedFlowDismiss: "Hide guide",
+    guidedFlowPromptByIndustry: {
+      ecommerce:
+        "My order ORD-1001 arrived damaged and I need a refund; please connect me to a human agent.",
+      healthcare:
+        "I have a billing dispute on appointment APT-2001 co-pay and need a refund; please connect me to a human representative.",
+      b2b_saas:
+        "We have a billing dispute on invoice INV-3001 and need a refund review with a human billing manager.",
+    },
     emptyTitle: "How can we help today?",
     emptySubtitle: "Ask a question or pick a sample prompt below.",
     humanAgentLabel: "Support Specialist",
@@ -292,11 +332,32 @@ const EN_TRANSLATIONS: Translations = {
     docsTitle: "Knowledge Base",
     uploadBtn: "Upload",
     uploadingBtn: "Uploading…",
+    dropzoneTitle: "Drop .txt, .md, or .pdf here, or click to upload",
+    dropzoneActive: "Drop file to index into knowledge base",
+    dropzoneHint: (industryLabel) =>
+      `Max 2 MB · Indexed into ${industryLabel} (isolated to your session)`,
+    uploadSuccessChunks: (filename, chunks) =>
+      `Indexed "${filename}" (${chunks} ${chunks === 1 ? "chunk" : "chunks"}) — ready to query in Chat.`,
+    uploadSuccessCta: "Ask in Chat",
+    uploadErrorType: "Unsupported file type. Please upload .txt, .md, or .pdf.",
+    uploadErrorSize: "File exceeds the 2 MB upload limit.",
+    customDocBadge: "Uploaded",
     scopeIndustry: (label) => label,
     scopeAll: "All",
     chunksUnit: "chunks",
     loadingDocs: "Loading documents…",
     noDocs: "No documents indexed yet.",
+  },
+  widget: {
+    previewTag: "Website Preview",
+    onlineLabel: "Online",
+    greeting: "Hi! Ask about orders, policies, or request a specialist.",
+    inputPlaceholder: "Type a message…",
+    footerNote: "Embedded widget preview · Live session API",
+    launcherAria: "Toggle website chat widget preview",
+    openWidgetLabel: "Chat with us",
+    minimizeAria: "Minimize widget",
+    closePreviewAria: "Exit widget preview",
   },
 };
 
@@ -313,10 +374,24 @@ const VI_TRANSLATIONS: Translations = {
     tabInbox: "Hộp thư",
     tabEvalDocs: "Eval & Tài liệu",
     xrayLabel: "X-Ray",
+    widgetLabel: "Widget",
   },
   chat: {
     newChatBtn: "Phiên mới",
     activeRefPrefix: "Mã",
+    guidedFlowBtn: "Thử 3 bước",
+    guidedFlowStep1: "Hỏi AI khiếu nại / hoàn tiền",
+    guidedFlowStep2: "Mở Inbox bấm Approve & Send",
+    guidedFlowStep3: "Bật X-Ray xem trace",
+    guidedFlowDismiss: "Ẩn hướng dẫn",
+    guidedFlowPromptByIndustry: {
+      ecommerce:
+        "My order ORD-1001 arrived damaged and I need a refund; please connect me to a human agent.",
+      healthcare:
+        "I have a billing dispute on appointment APT-2001 co-pay and need a refund; please connect me to a human representative.",
+      b2b_saas:
+        "We have a billing dispute on invoice INV-3001 and need a refund review with a human billing manager.",
+    },
     emptyTitle: "Chúng tôi có thể hỗ trợ gì hôm nay?",
     emptySubtitle: "Đặt câu hỏi hoặc chọn nhanh một gợi ý bên dưới.",
     humanAgentLabel: "Chuyên viên Hỗ trợ",
@@ -462,11 +537,32 @@ const VI_TRANSLATIONS: Translations = {
     docsTitle: "Kho tri thức",
     uploadBtn: "Tải lên",
     uploadingBtn: "Đang tải…",
+    dropzoneTitle: "Kéo thả tệp .txt, .md, .pdf vào đây hoặc bấm để chọn",
+    dropzoneActive: "Thả tệp để nạp ngay vào kho tri thức",
+    dropzoneHint: (industryLabel) =>
+      `Tối đa 2 MB · Nạp vào ngành ${industryLabel} (cô lập theo phiên của bạn)`,
+    uploadSuccessChunks: (filename, chunks) =>
+      `Đã nạp "${filename}" (${chunks} chunks) — quay sang tab Chat để hỏi thử ngay.`,
+    uploadSuccessCta: "Hỏi ngay ở Chat",
+    uploadErrorType: "Chỉ hỗ trợ định dạng .txt, .md và .pdf.",
+    uploadErrorSize: "Tệp vượt quá giới hạn tối đa 2 MB.",
+    customDocBadge: "Đã tải lên",
     scopeIndustry: (label) => label,
     scopeAll: "Tất cả",
     chunksUnit: "chunks",
     loadingDocs: "Đang tải tài liệu…",
     noDocs: "Chưa có tài liệu nào.",
+  },
+  widget: {
+    previewTag: "Xem trước nhúng",
+    onlineLabel: "Trực tuyến",
+    greeting: "Xin chào! Hỏi về đơn hàng, chính sách hoặc kết nối chuyên viên.",
+    inputPlaceholder: "Nhập tin nhắn…",
+    footerNote: "Xem trước bong bóng chat nhúng · Cùng Session API",
+    launcherAria: "Bật/tắt xem trước bong bóng chat nhúng website",
+    openWidgetLabel: "Chat hỗ trợ",
+    minimizeAria: "Thu gọn",
+    closePreviewAria: "Tắt xem trước Widget",
   },
 };
 

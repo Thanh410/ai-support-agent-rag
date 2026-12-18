@@ -10,6 +10,7 @@ class DocumentInfo(BaseModel):
     file_size: int
     chunk_count: int
     industry: str = "ecommerce"
+    is_custom: bool = False
     created_at: str
 
 

@@ -276,13 +276,14 @@ def create_app(
             return {"industry": "b2b_saas", "records": app.state.container.db.list_invoices()}
         return {"industry": "ecommerce", "records": app.state.container.db.list_orders()}
 
-    # --- RAG Knowledge Base Endpoints ---
+    # --- RAG Knowledge Base Endpoints (Principal-Isolated Custom Uploads) ---
 
     @api_router.post("/documents/upload", response_model=DocumentUploadResponse)
     async def upload_document(
         request: Request,
         file: UploadFile = File(...),
         industry: str = Query(default="ecommerce"),
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> DocumentUploadResponse:
         max_bytes = app.state.container.settings.max_upload_bytes
         raw_cl = request.headers.get("content-length")
@@ -304,6 +305,7 @@ def create_app(
                 raw_bytes=raw_bytes,
                 content_type=file.content_type or "application/octet-stream",
                 industry=industry,
+                owner_id=principal.principal_id,
             )
         except DocumentTooLargeError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -318,20 +320,35 @@ def create_app(
     @api_router.get("/documents", response_model=DocumentListResponse)
     def list_documents(
         industry: str | None = Query(default=None),
+        principal: AuthPrincipal = Depends(get_current_principal),
     ) -> DocumentListResponse:
-        return app.state.container.rag.list_documents(industry=industry)
+        return app.state.container.rag.list_documents(
+            industry=industry, owner_id=principal.principal_id
+        )
 
     @api_router.post("/documents/search", response_model=SearchResponse)
     @api_router.post("/rag/search", response_model=SearchResponse)
-    def search_documents(payload: SearchRequest) -> SearchResponse:
+    def search_documents(
+        payload: SearchRequest,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> SearchResponse:
         return app.state.container.rag.search(
-            query=payload.query, top_k=payload.top_k, industry=payload.industry
+            query=payload.query,
+            top_k=payload.top_k,
+            industry=payload.industry,
+            owner_id=principal.principal_id,
         )
 
     @api_router.post("/rag/query", response_model=RagQueryResponse)
-    def rag_query(payload: RagQueryRequest) -> RagQueryResponse:
+    def rag_query(
+        payload: RagQueryRequest,
+        principal: AuthPrincipal = Depends(get_current_principal),
+    ) -> RagQueryResponse:
         return app.state.container.rag.query(
-            query=payload.query, top_k=payload.top_k, industry=payload.industry
+            query=payload.query,
+            top_k=payload.top_k,
+            industry=payload.industry,
+            owner_id=principal.principal_id,
         )
 
     # --- Customer Support Agent & Multi-turn Sessions (Principal-Isolated) ---

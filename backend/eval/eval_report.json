@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-17T06:53:22.376630+00:00",
+  "generated_at": "2026-12-18T04:40:13.373026+00:00",
   "dataset_version": "v1.2",
   "prompt_version": "v2_strict_grounded",
   "llm_provider": "mock",
@@ -43,7 +43,7 @@
     "avg_top_score_in_scope": 0.3791,
     "avg_top_score_out_of_scope": 0.1258
   },
-  "avg_latency_ms": 13.58,
+  "avg_latency_ms": 14.82,
   "avg_input_tokens": 247,
   "avg_output_tokens": 90,
   "avg_tokens_per_request": 337,

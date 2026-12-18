@@ -3,10 +3,13 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Compass,
   Cpu,
   FileText,
   Headphones,
@@ -19,6 +22,7 @@ import {
   ShieldCheck,
   User,
   Wrench,
+  X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -33,6 +37,11 @@ import type {
 interface SupportChatTabProps {
   xrayEnabled: boolean;
   industry: IndustryId;
+  activeSessionId: string | null;
+  syncVersion: number;
+  onSessionChange: (sessionId: string | null) => void;
+  onOpenInbox: () => void;
+  onEnableXray: () => void;
   onDataChanged: () => void;
 }
 
@@ -178,15 +187,22 @@ function XRayToolCard({
 export function SupportChatTab({
   xrayEnabled,
   industry,
+  activeSessionId,
+  syncVersion,
+  onSessionChange,
+  onOpenInbox,
+  onEnableXray,
   onDataChanged,
 }: SupportChatTabProps) {
   const { t } = useI18n();
   const sampleChips = t.chat.sampleChipsByIndustry[industry];
 
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const [principalId, setPrincipalId] = useState<string | null>(null);
+  const [guidedFlowOverride, setGuidedFlowOverride] = useState<boolean | null>(
+    null
+  );
 
   const [selectedAssistantId, setSelectedAssistantId] = useState<string | null>(
     null
@@ -237,12 +253,24 @@ export function SupportChatTab({
       }
 
       try {
+        if (activeSessionId) {
+          const detail = await api.getSessionDetail(activeSessionId);
+          if (cancelled) return;
+          setPrincipalId(api.getCurrentPrincipalId());
+          setMessages(detail.messages);
+          setActiveOrderId(detail.session.active_order_id);
+          const latestAssistant = [...detail.messages]
+            .reverse()
+            .find((m) => m.role === "assistant");
+          setSelectedAssistantId(latestAssistant?.id ?? null);
+          return;
+        }
         const res = await api.listSessions();
         if (cancelled) return;
         setPrincipalId(api.getCurrentPrincipalId());
         const target = res.sessions[0]?.session_id || null;
         if (target) {
-          setActiveSessionId(target);
+          onSessionChange(target);
           const detail = await api.getSessionDetail(target);
           if (cancelled) return;
           setMessages(detail.messages);
@@ -269,7 +297,7 @@ export function SupportChatTab({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeSessionId, syncVersion, onSessionChange]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -290,12 +318,13 @@ export function SupportChatTab({
     setError(null);
     try {
       const created = await api.createSession();
-      setActiveSessionId(created.session_id);
+      onSessionChange(created.session_id);
       setMessages([]);
       setActiveOrderId(null);
       setSelectedAssistantId(null);
       setHighlightedCitationKey(null);
       setExpandedChatCitationKey(null);
+      setGuidedFlowOverride(null);
       onDataChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create session");
@@ -312,7 +341,7 @@ export function SupportChatTab({
 
     try {
       const resp = await api.sendChat(text, activeSessionId, industry);
-      setActiveSessionId(resp.session_id);
+      onSessionChange(resp.session_id);
       setPrincipalId(api.getCurrentPrincipalId());
       await loadSessionDetail(resp.session_id);
       onDataChanged();
@@ -321,6 +350,22 @@ export function SupportChatTab({
     } finally {
       setSending(false);
     }
+  };
+
+  const showGuidedFlow = guidedFlowOverride ?? messages.length === 0;
+  const step1Done = useMemo(
+    () => messages.some((m) => Boolean(m.handoff)),
+    [messages]
+  );
+  const step2Done = useMemo(
+    () => messages.some((m) => m.role === "human_agent"),
+    [messages]
+  );
+  const step3Done = xrayEnabled;
+
+  const handleRunGuidedStep1 = () => {
+    setGuidedFlowOverride(true);
+    void handleSend(t.chat.guidedFlowPromptByIndustry[industry]);
   };
 
   const handleCitationChipClick = (
@@ -391,16 +436,116 @@ export function SupportChatTab({
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={sending}
-            onClick={() => void handleNewChat()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5 text-slate-500" />
-            <span>{t.chat.newChatBtn}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setGuidedFlowOverride(!showGuidedFlow)}
+              aria-pressed={showGuidedFlow}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                showGuidedFlow
+                  ? "border-blue-200 bg-blue-50 text-blue-700"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              }`}
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span>{t.chat.guidedFlowBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => void handleNewChat()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5 text-slate-500" />
+              <span>{t.chat.newChatBtn}</span>
+            </button>
+          </div>
         </div>
+
+        {/* Minimalist Guided 3-Step Flow Strip */}
+        {showGuidedFlow && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/75 px-5 py-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                disabled={sending}
+                onClick={handleRunGuidedStep1}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition disabled:opacity-50 ${
+                  step1Done
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold ${
+                    step1Done
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {step1Done ? <Check className="h-2.5 w-2.5" /> : "1"}
+                </span>
+                <span>{t.chat.guidedFlowStep1}</span>
+              </button>
+
+              <ArrowRight className="h-3 w-3 shrink-0 text-slate-300" />
+
+              <button
+                type="button"
+                onClick={onOpenInbox}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition ${
+                  step2Done
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold ${
+                    step2Done
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {step2Done ? <Check className="h-2.5 w-2.5" /> : "2"}
+                </span>
+                <span>{t.chat.guidedFlowStep2}</span>
+              </button>
+
+              <ArrowRight className="h-3 w-3 shrink-0 text-slate-300" />
+
+              <button
+                type="button"
+                onClick={onEnableXray}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition ${
+                  step3Done
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold ${
+                    step3Done
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {step3Done ? <Check className="h-2.5 w-2.5" /> : "3"}
+                </span>
+                <span>{t.chat.guidedFlowStep3}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setGuidedFlowOverride(false)}
+              aria-label={t.chat.guidedFlowDismiss}
+              className="rounded-md p-1 text-slate-400 transition hover:bg-slate-200/60 hover:text-slate-600"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Messages Area */}
         <div className="thin-scrollbar flex-1 space-y-5 overflow-y-auto px-5 py-6">

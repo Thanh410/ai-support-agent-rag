@@ -10,7 +10,7 @@ BACKEND_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DEMO_AUTH_SIGNING_SECRET = "dev-demo-hmac-signing-secret-change-me"
 MIN_AUTH_SIGNING_SECRET_LENGTH = 32
 DEFAULT_AUTH_TOKEN_TTL_SECONDS = 86400
-DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MB
 
 
 class Settings(BaseSettings):
